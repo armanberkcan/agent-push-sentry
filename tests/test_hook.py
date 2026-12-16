@@ -70,7 +70,7 @@ class Parse(unittest.TestCase):
         self.assertEqual(paths("Push-Location sub; Pop-Location; git push", True), [ph.UNKNOWN])
 
     def test_push_target_remote(self):
-        cases = {"git push": None, "git push public main": "public", "git push --no-verify -u public": "public",
+        cases = {"git push": None, "git push public main": "public", "git push -f -u public": "public",
                  "git push -o ci.skip origin": "origin", "git push --repo=pub": "pub", "git push --repo pub x": "x",
                  "git -c alias.p=push p mirror": "mirror"}
         for k, v in cases.items():
@@ -92,7 +92,7 @@ class Decide(unittest.TestCase):
         s = os.path.join(FAKES, "remote.ps1")
         with open(s, "w", encoding="utf-8") as f:
             f.write("param([string]$Path, [switch]$Quick, [string]$Remote)\nif ($Remote -eq 'public') { exit 0 }; exit 2")
-        self.assertEqual(self.decide("git push --no-verify public main", s), (0, ""))
+        self.assertEqual(self.decide("git push public main", s), (0, ""))
         self.assertEqual(self.decide("git push", s)[0], 2)  # no target given: -Remote not passed
 
     def test_findings_and_errors_fail_closed(self):
@@ -106,12 +106,23 @@ class Decide(unittest.TestCase):
         for k in ("git -C $D push", "git push", "git -C //s/p push"):
             code, m = self.decide(k, CLEAN_S, cwd=None if k == "git push" else C)
             self.assertTrue(code == 2 and ("determine" in m or "UNC" in m), (k, m))
-        for k, ps in (("GIT_DIR=x/.git git push --no-verify", False), ("$env:GIT_DIR='x'; git push", True),
+        for k, ps in (("GIT_DIR=x/.git git push", False), ("$env:GIT_DIR='x'; git push", True),
                       ("export GIT_WORK_TREE=x && git push", False), ("pushd sub && popd && git push", False)):
             code, m = self.decide(k, CLEAN_S, ps=ps)
             self.assertTrue(code == 2 and ("unclear" in m or "determine" in m), (k, m))
         code, m = self.decide("echo x && " + "a" * 600_000 + " git push", CLEAN_S)
         self.assertTrue(code == 2 and "too long" in m)
+
+    def test_no_verify_denied_before_repo_resolution(self):
+        # split variable names dodge the GIT_DIR check; --no-verify must still be denied with a clean scanner
+        for k, ps in (("a=GIT_; export ${a}DIR=/tmp/x; git push --no-verify", False), ("git push --no-veri origin", False),
+                      ("env ${a}DIR=x git push origin --no-verify", False), ("bash -c 'git push --no-verify'", False),
+                      ("Set-Item ('env:GIT_'+'DIR') x; git push --no-verify", True), ("git -c alias.p=push p --no-verify", False),
+                      ("git -c core.hooksPath=/dev/null -C sub push", False)):
+            code, m = self.decide(k, CLEAN_S, ps=ps)
+            self.assertTrue(code == 2 and "--no-verify" in m, (k, m))
+        self.assertEqual(self.decide("git push -n origin", CLEAN_S), (0, ""))  # -n is --dry-run, not --no-verify
+        self.assertEqual(self.decide("git commit --no-verify -m x && git push", CLEAN_S), (0, ""))
 
     def test_timeout_and_budget(self):
         old = ph.BUDGET

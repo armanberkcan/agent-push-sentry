@@ -165,6 +165,10 @@ These are the honest gaps of v1:
 - **gitleaks uses its default rules only.** The pushed repo cannot silence it: its `.gitleaks.toml`, a
   `.gitleaksignore` in the repo or current folder and `gitleaks:allow` comments are ignored. To accept a known
   finding, put a `.gitleaksignore` in the install folder (`%USERPROFILE%\.agent-push-sentry`).
+- **Local write access silences gitleaks.** Anyone who can write `.git/.gitleaksignore` in your repo can hide a
+  gitleaks finding there; the built-in rules still run.
+- **`cd -` and `pushd` are not tracked.** The agent hook treats them as the home folder, so a later `git push` may be
+  scanned in the wrong repo (the global pre-push hook still scans the real one).
 - **Windows only.** macOS/Linux are not supported yet.
 
 ## Tests

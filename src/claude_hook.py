@@ -31,6 +31,7 @@ PUSH_VALUED = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
 GIT_ENV = re.compile(r"(?i)\bGIT_(DIR|WORK_TREE|COMMON_DIR)\b")  # set inline, export, $env:, set ...: the scanner would see another repo
 UNKNOWN = object()
 NOPATH = (UNKNOWN, None)
+NOVERIFY = "NOVERIFY"
 
 
 def resolve(cwd, p):
@@ -81,7 +82,7 @@ def pushes(command, ps, cwd, depth=0):
 
 def command_push(t, ps, cwd, depth):
     wrapped = False
-    while t and (t[0].lower() in WRAPPERS or re.match(r"^[A-Za-z_]\w*=", t[0]) or wrapped and t[0].startswith("-")):
+    while t and (t[0].lower() in WRAPPERS or re.match(r"^[A-Za-z_]\w*=", t[0]) or wrapped and (t[0].startswith("-") or "=" in t[0])):
         wrapped = True
         t = t[1:]
     if not t:
@@ -124,7 +125,7 @@ def command_push(t, ps, cwd, depth):
         k = next((k for k, a in enumerate(low) if re.fullmatch(r"-[a-z]*c[a-z]*", a)), None)
         inner = (arg[k + 1], False) if k is not None and k + 1 < len(arg) else None
     elif head == "git":
-        path, alias = cwd, False
+        path, alias, bypass = cwd, False, False
         k = 0
         while k < len(arg) and arg[k].startswith("-"):
             a = arg[k]
@@ -132,12 +133,16 @@ def command_push(t, ps, cwd, depth):
                 path = resolve(path, arg[k + 1])
             elif low[k] == "-c" and k + 1 < len(arg) and re.match(r"(?i)alias\.[^=]*=.*\bpush\b", arg[k + 1]):
                 alias = True
+            elif low[k] == "-c" and k + 1 < len(arg) and unescaped(arg[k + 1]).startswith("core.hookspath"):
+                bypass = True  # replaces the global pre-push hook, same bypass as --no-verify
             elif re.match(r"--(git-dir|work-tree)", low[k]):
                 path = UNKNOWN  # repo is elsewhere: cannot be passed to the scanner safely
             k += 2 if low[k] in GIT_VALUED or a == "-C" else 1
         if k < len(arg) and re.search(r"[$%`]", arg[k]):
             return cwd, [NOPATH]  # git $x: subcommand unknown (x could be push)
         if k < len(arg) and (unescaped(arg[k]) == "push" or alias):
+            if bypass or any(len(a) >= 7 and "--no-verify".startswith(unescaped(a)) for a in arg[k + 1:]):
+                return cwd, [(NOVERIFY, None)]  # git accepts unambiguous prefixes (--no-veri); push has no short form
             return cwd, [(path, push_remote(arg[k + 1:]))]
         return cwd, []
     if inner:  # the wrapped command runs in its own shell: a cd inside does not leak out
@@ -182,6 +187,8 @@ def check(data):
         hits = pushes(command, data.get("tool_name") == "PowerShell", cwd)
     except Exception as e:  # command mentions push and could not be parsed: fail-closed
         return 2, f"git push check parse error ({type(e).__name__}); denied."
+    if any(path == NOVERIFY for path, _ in hits):  # before repo/env resolution: split variables cannot redirect it
+        return 2, "git push with --no-verify or -c core.hooksPath skips the pre-push scan; denied. Push without it."
     if hits and GIT_ENV.search(command):
         return 2, "git push with GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR in the command: the repo being pushed is unclear; denied. Use a plain `git -C <path> push`."
     deadline = time.monotonic() + BUDGET  # total budget: several pushes must not exceed the hook timeout and fail open
