@@ -1,0 +1,188 @@
+"""Claude Code PreToolUse hook (Bash|PowerShell): every `git push` must pass a personal data scan (push_scan.ps1 -Quick).
+
+Detection uses shell_lex.lex: quoted text/heredoc is data; &&/;/| chains, git global options (-C, -c), $(...),
+bash/sh -c, cmd /c, powershell -Command and iex are followed. Repo path: git -C > cd/Set-Location/pushd in the chain >
+cwd from the hook input. Scanner exit: 0 allow; 1 deny (masked findings); 2/timeout/unknown path/UNC/--git-dir -> FAIL-CLOSED (exit 2).
+No escape hatch (no env var or flag to skip, on purpose). The real gate is the global git pre-push hook
+(src/git-hooks/pre-push); this hook is an extra layer against hook bypasses such as `--no-verify` or a repo-local core.hooksPath.
+The hook never runs git itself; the scanner calls git with hardened -c options.
+shortcut: a .gitconfig alias (git p), Start-Process or wsl push is not detected; add those callers if needed.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)  # -I does not put the script folder on sys.path
+from shell_lex import GIT_VALUED, PS_VALUED, UNIX_SHELLS, WRAPPERS, lex  # noqa: E402
+
+POWERSHELL = "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+SCANNER = os.path.join(HERE, "push_scan.ps1")
+BUDGET = 50  # s; total budget for ALL scans in a chain; the settings.json hook timeout (60) must be larger
+MAX_LEN = 500_000  # characters; longer commands are denied without parsing
+CD = {"cd", "chdir", "pushd", "set-location", "sl"}
+UNKNOWN = object()
+
+
+def resolve(cwd, p):
+    """Make a path absolute relative to cwd; UNKNOWN if it cannot be resolved, 'UNC' for network paths."""
+    if cwd is UNKNOWN or cwd == "UNC":
+        return cwd
+    p = os.path.expanduser(p.strip().replace("\\", "/"))
+    if p.startswith("//"):
+        return "UNC"
+    if re.search(r"[$%`*?]", p) or p == "-":
+        return UNKNOWN  # variable/wildcard/previous dir: cannot be resolved safely
+    m = re.match(r"^/([a-zA-Z])(/|$)", p)  # Git Bash /c/x
+    if m:
+        p = f"{m.group(1)}:/{p[3:]}"
+    return os.path.normpath(os.path.join(cwd, p))
+
+
+def unescaped(w):
+    return re.sub(r"[\\^]", "", w).lower()
+
+
+def pushes(command, ps, cwd, depth=0):
+    """Repo path (str / UNKNOWN / 'UNC') for every real git push in the command."""
+    if depth > 4:
+        return [UNKNOWN]
+    commands, _, inner = lex(command, ps)
+    found = [y for x in inner for y in pushes(x, ps, cwd, depth + 1)]
+    for _, t in commands:
+        cwd, hits = command_push(t, ps, cwd, depth)
+        found += hits
+    return found
+
+
+def command_push(t, ps, cwd, depth):
+    wrapped = False
+    while t and (t[0].lower() in WRAPPERS or re.match(r"^[A-Za-z_]\w*=", t[0]) or wrapped and t[0].startswith("-")):
+        wrapped = True
+        t = t[1:]
+    if not t:
+        return cwd, []
+    head = os.path.basename(t[0].replace("\\", "/")).lower().removesuffix(".exe")
+    if unescaped(t[0]) in ("git", "git.exe"):
+        head = "git"  # g\it, g^it: lex does not resolve unquoted \ and ^ escapes
+    arg = t[1:]
+    low = [a.lower() for a in arg]
+    inner = None  # (text, ps) of a wrapped command
+    if head in CD:
+        target = [a for a in arg if not a.startswith("-")]
+        return (resolve(cwd, target[0]) if target else os.path.expanduser("~")), []
+    if head in ("iex", "invoke-expression"):
+        text = " ".join(arg)
+        if not text or text.startswith("$"):
+            return cwd, ([UNKNOWN] if "push" in text.lower() else [])
+        inner = (text, True)
+    elif head == "cmd":
+        k = next((k for k, a in enumerate(low) if a in ("/c", "/k", "//c", "//k")), None)
+        inner = (" ".join(arg[k + 1:]), False) if k is not None else None
+    elif head in ("powershell", "pwsh"):
+        k = 0
+        while k < len(low):
+            a = low[k]
+            if a == "-ec" or len(a) >= 2 and "encodedcommand".startswith(a[1:]):
+                return cwd, [UNKNOWN]  # encoded command cannot be inspected
+            if a in ("-file", "-f"):
+                break
+            if len(a) >= 2 and a.startswith("-") and "command".startswith(a[1:]):
+                inner = (" ".join(arg[k + 1:]), True)
+                break
+            if not a.startswith("-"):
+                inner = (" ".join(arg[k:]), True)
+                break
+            k += 2 if a in PS_VALUED else 1
+    elif head in UNIX_SHELLS:
+        k = next((k for k, a in enumerate(low) if re.fullmatch(r"-[a-z]*c[a-z]*", a)), None)
+        inner = (arg[k + 1], False) if k is not None and k + 1 < len(arg) else None
+    elif head == "git":
+        path, alias = cwd, False
+        k = 0
+        while k < len(arg) and arg[k].startswith("-"):
+            a = arg[k]
+            if a == "-C" and k + 1 < len(arg):
+                path = resolve(path, arg[k + 1])
+            elif low[k] == "-c" and k + 1 < len(arg) and re.match(r"(?i)alias\.[^=]*=.*\bpush\b", arg[k + 1]):
+                alias = True
+            elif re.match(r"--(git-dir|work-tree)", low[k]):
+                path = UNKNOWN  # repo is elsewhere: cannot be passed to the scanner safely
+            k += 2 if low[k] in GIT_VALUED or a == "-C" else 1
+        if k < len(arg) and re.search(r"[$%`]", arg[k]):
+            return cwd, [UNKNOWN]  # git $x: subcommand unknown (x could be push)
+        if k < len(arg) and (unescaped(arg[k]) == "push" or alias):
+            return cwd, [path]
+        return cwd, []
+    if inner:  # the wrapped command runs in its own shell: a cd inside does not leak out
+        return cwd, pushes(inner[0], inner[1], cwd, depth + 1)
+    return cwd, []
+
+
+def scan(path, left=None):
+    """(allowed, message). Scanner exit 0 -> allow; anything else -> deny."""
+    left = BUDGET if left is None else left
+    if left <= 0:
+        return False, f"Push scan exceeded the total {BUDGET} s budget ({path}); push denied. Run the scan by hand."
+    try:
+        p = subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", SCANNER,
+                            "-Quick", "-Path", path], capture_output=True, timeout=left)
+    except subprocess.TimeoutExpired:
+        return False, f"Push scan did not finish in {BUDGET} s ({path}); push denied. Run the scan by hand."
+    except OSError as e:
+        return False, f"Push scan could not start ({type(e).__name__}); push denied."
+    out = p.stdout.decode("utf-8", "replace").strip()
+    err = p.stderr.decode("utf-8", "replace").strip()
+    if p.returncode == 0:
+        return True, ""
+    if p.returncode == 1:
+        return False, f"Push denied: personal data/secret found ({path}). Fix it or clean the history:\n{out[-3000:]}"
+    return False, f"Push scan failed (code {p.returncode}, {path}); push denied:\n{(err or out)[-1500:]}"
+
+
+def check(data):
+    """(exit code, message)."""
+    command = (data.get("tool_input") or {}).get("command") or ""
+    if not isinstance(command, str):
+        raise TypeError(command)
+    plain = re.sub(r"[\"'`\\^]", "", command).lower()  # p''ush, pu`sh, p^ush must not skip the fast path
+    if "push" not in plain and "git" not in plain:
+        return 0, ""  # fast path: commands without git/push are not parsed
+    if len(command) > MAX_LEN:
+        return 2, f"Command too long ({len(command)} characters), git push could not be checked; denied."
+    cwd = data.get("cwd") or UNKNOWN
+    cwd = resolve(os.getcwd(), cwd) if isinstance(cwd, str) else UNKNOWN
+    try:
+        paths = pushes(command, data.get("tool_name") == "PowerShell", cwd)
+    except Exception as e:  # command mentions push and could not be parsed: fail-closed
+        return 2, f"git push check parse error ({type(e).__name__}); denied."
+    deadline = time.monotonic() + BUDGET  # total budget: several pushes must not exceed the hook timeout and fail open
+    for path in dict.fromkeys(paths):
+        if path is UNKNOWN:
+            return 2, "Could not determine the repo path for git push (variable/--git-dir/encoded command); push denied. Use a plain `git -C <path> push`."
+        if path == "UNC":
+            return 2, "Push to a repo on a UNC network path is not checked; denied."
+        allowed, message = scan(path, deadline - time.monotonic())
+        if not allowed:
+            return 2, message
+    return 0, ""
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+    try:
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        code, message = check(data)
+    except Exception:
+        code, message = 2, "Could not read hook input (broken/truncated JSON); git push was not checked, denied."
+    if message:
+        print(message, file=sys.stderr)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

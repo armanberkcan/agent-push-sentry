@@ -1,0 +1,9 @@
+blocklist.txt
+__pycache__/
+*.pyc
+.env
+*.key
+*.pem
+~$*
+*.tmp
+PLAN.md

@@ -1,0 +1,115 @@
+"""claude_hook.py tests (stdlib unittest, fake scanners, no real scan). Run: py -3 -I tests/test_hook.py"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
+sys.path.insert(0, SRC)
+import claude_hook as ph  # noqa: E402
+
+C = os.path.realpath(tempfile.mkdtemp())
+SUB = os.path.join(C, "sub")
+FAKES = tempfile.mkdtemp()
+
+
+def fake_scanner(body):
+    y = os.path.join(FAKES, f"s{len(os.listdir(FAKES))}.ps1")
+    with open(y, "w", encoding="utf-8") as f:
+        f.write("param([string]$Path, [switch]$Quick)\n" + body)
+    return y
+
+
+CLEAN_S = fake_scanner("if (-not $Quick) { exit 2 }; Write-Output \"CLEAN $Path\"; exit 0")
+FOUND_S = fake_scanner("Write-Output 'a.txt:2: email (jan***)'; Write-Output 'FINDINGS: 1'; exit 1")
+ERROR_S = fake_scanner("[Console]::Error.WriteLine('ERROR: not a git repository'); exit 2")
+SLOW_S = fake_scanner("Start-Sleep 30; exit 0")
+
+
+def run_hook(stdin):
+    p = subprocess.run([sys.executable, "-I", os.path.join(SRC, "claude_hook.py")], input=stdin.encode("utf-8"),
+                       capture_output=True)
+    return p.returncode, p.stdout.decode("utf-8"), p.stderr.decode("utf-8")
+
+
+class Parse(unittest.TestCase):
+    def test_positive(self):
+        cases = {  # command -> expected repo paths
+            "git push": [C], "git push origin main": [C], "git -C sub push": [SUB], f'git -C "{SUB}" push -u origin x': [SUB],
+            "git -c user.name=x --no-pager push": [C], "git add . && git commit -m x && git push": [C], "cd sub && git push": [SUB],
+            "cd sub; git -C .. push": [C], "bash -c 'git push'": [C], 'bash -lc "cd sub && git push"': [SUB],
+            "cmd /c git push": [C], 'powershell -Command "git push"': [C], "/usr/bin/git push": [C], "git.exe push": [C],
+            'echo "$(git push)"': [C], "sudo git push": [C], "GIT_TRACE=1 git push": [C], "git p\\ush": [C], "g\\it push": [C],
+            "git -c alias.p=push p": [C], "x=1 && git push --force": [C], "cd sub && bash -c 'cd ..' && git push": [SUB],
+        }
+        for k, v in cases.items():
+            self.assertEqual(ph.pushes(k, False, C), v, k)
+        self.assertEqual(ph.pushes("Set-Location sub; git push", True, C), [SUB])
+
+    def test_negative(self):
+        for k in ["git log", "git status", 'echo "git push"', "echo 'git push later'", 'git commit -m "push scan"',
+                  "cat <<'EOF'\ngit push\nEOF", "git push-nothing", "ls push", "npm run push", "grep -rn 'git push' ."]:
+            self.assertEqual(ph.pushes(k, False, C), [], k)
+        self.assertEqual(ph.pushes("Write-Host 'git push'", True, C), [])
+
+    def test_unknown_and_unc(self):
+        for k in ("git -C $D push", "cd $HOME/x && git push", "git --git-dir=x/.git push", "x=push; git $x",
+                  "powershell -enc abc push", "iex $k # push"):
+            self.assertEqual(ph.pushes(k, k.startswith("iex"), C), [ph.UNKNOWN], k)
+        self.assertEqual(ph.pushes("git -C //server/share push", False, C), ["UNC"])
+        self.assertEqual(ph.resolve("C:/x", "/c/Users/username"), os.path.normpath("c:/Users/username"))
+
+
+class Decide(unittest.TestCase):
+    def decide(self, command, scanner, cwd=C, ps=False):
+        ph.SCANNER = scanner
+        return ph.check({"tool_name": "PowerShell" if ps else "Bash", "tool_input": {"command": command}, "cwd": cwd})
+
+    def test_clean_and_no_push(self):
+        self.assertEqual(self.decide("git push", CLEAN_S), (0, ""))
+        self.assertEqual(self.decide("git status", FOUND_S), (0, ""))  # no push: scanner not called
+        self.assertEqual(self.decide("ls", ERROR_S), (0, ""))
+
+    def test_findings_and_errors_fail_closed(self):
+        code, m = self.decide("git -C sub push", FOUND_S)
+        self.assertTrue(code == 2 and "personal data" in m and "(jan***)" in m and SUB in m, m)
+        code, m = self.decide("git push", ERROR_S)
+        self.assertTrue(code == 2 and "failed (code 2" in m and "not a git repository" in m, m)
+        code, m = self.decide("cd sub && git push", FOUND_S, ps=True)
+        self.assertTrue(code == 2 and SUB in m, m)
+        self.assertEqual(self.decide("git push", os.path.join(FAKES, "missing.ps1"))[0], 2)  # no scanner: fail-closed
+        for k in ("git -C $D push", "git push", "git -C //s/p push"):
+            code, m = self.decide(k, CLEAN_S, cwd=None if k == "git push" else C)
+            self.assertTrue(code == 2 and ("determine" in m or "UNC" in m), (k, m))
+        code, m = self.decide("echo x && " + "a" * 600_000 + " git push", CLEAN_S)
+        self.assertTrue(code == 2 and "too long" in m)
+
+    def test_timeout_and_budget(self):
+        old = ph.BUDGET
+        try:
+            ph.BUDGET = 2
+            code, m = self.decide("git push", SLOW_S)
+            self.assertTrue(code == 2 and "did not finish" in m, m)
+            ph.BUDGET = 3  # two pushes exceed the total budget: fail-closed
+            code, m = self.decide("cd sub && git push && cd .. && git push", fake_scanner("Start-Sleep 2; exit 0"))
+            self.assertTrue(code == 2 and ("budget" in m or "did not finish" in m), m)
+        finally:
+            ph.BUDGET = old
+
+
+class Main(unittest.TestCase):
+    def test_broken_input_fail_closed(self):
+        for bad in ("broken json", "[1]", json.dumps({"tool_input": {"command": ["git", "push"]}})):
+            code, _, err = run_hook(bad)
+            self.assertTrue(code == 2 and "Could not read" in err, (bad, code))
+        self.assertEqual(run_hook(json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status"}}))[0], 0)
+
+    def test_no_env_escape_hatch(self):
+        with open(os.path.join(SRC, "claude_hook.py"), encoding="utf-8") as f:
+            self.assertNotIn("environ", f.read())
+
+
+if __name__ == "__main__":
+    unittest.main()

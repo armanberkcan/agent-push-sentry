@@ -1,0 +1,4 @@
+#!/bin/sh
+. "$(dirname "$0")/_local.sh"
+[ -x "$local_hook" ] || exit 0
+exec "$local_hook" "$@"

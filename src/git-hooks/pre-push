@@ -1,0 +1,17 @@
+#!/bin/sh
+# Global pre-push (core.hooksPath): scan the pushed commits with push_scan.ps1 -PrePush; finding/error -> exit 1 (fail-closed).
+# Then hand over to the repo's own pre-push hook with the same arguments/stdin.
+here=$(cd "$(dirname "$0")" && (pwd -W 2>/dev/null || pwd)) || exit 1
+SCANNER="$here/../push_scan.ps1"
+PS="C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+input=$(cat) || exit 1
+send() { [ -z "$input" ] || printf '%s\n' "$input"; }
+send | "$PS" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$SCANNER" -PrePush "$1" -Path "$(pwd -W 2>/dev/null || pwd)" >&2
+code=$?
+if [ $code -ne 0 ]; then
+    echo "push denied: personal data/secret scan failed (code $code). Fix it or clean the history." >&2
+    exit 1
+fi
+. "$(dirname "$0")/_local.sh"
+[ -x "$local_hook" ] || exit 0
+send | "$local_hook" "$@"
