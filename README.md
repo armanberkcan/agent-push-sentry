@@ -156,7 +156,10 @@ These are the honest gaps of v1:
 - **Compressed binary files are not read.** Metadata inside `.docx`, `.xlsx`, PNG/JPEG (author name, file paths)
   is not found. Planned for v1.1.
 - **You can still push on purpose.** In your own terminal, `git push --no-verify` or a repo-local
-  `core.hooksPath` skips the git hook. Layer 1 blocks these only when the agent runs them.
+  `core.hooksPath` skips the git hook. Layer 1 denies a push with `--no-verify` or with a `core.hooksPath` change
+  in the same command (`-c`, `--config-env`, `git config`, `GIT_CONFIG*`), and only when the agent runs it.
+- **Some changes skip only the git hook.** A `core.hooksPath` change in an earlier, separate command, `HOME=`,
+  `include.path` or a hand edit of `.git/config` is not seen by layer 1; it still scans the working folder on push.
 - **The agent hook only reads the command text.** A git alias (`git p`), `wsl git push`, `Start-Process`, `eval`
   or similar indirection is not recognised as a push. `gh repo create --push` is not seen by layer 1, but the
   global pre-push hook still scans it (unless it is skipped as above).
