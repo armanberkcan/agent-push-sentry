@@ -11,7 +11,7 @@ Windows only. No network access: nothing is sent anywhere.
 
 | Layer | What it does |
 |---|---|
-| 1. Claude Code hook (`src/claude_hook.py`) | A `PreToolUse` hook for the Bash and PowerShell tools. Any `git push` the agent runs (also inside `&&` chains, `bash -c`, `cmd /c`, `powershell -Command`) is scanned first. It also covers `git push --no-verify` and a repo-local `core.hooksPath`, which skip git hooks. Errors and timeouts deny the push (fail-closed). |
+| 1. Claude Code hook (`src/claude_hook.py`) | A `PreToolUse` hook for the Bash and PowerShell tools. Any `git push` the agent runs (also inside `&&` chains, `bash -c`, `cmd /c`, `powershell -Command`) is scanned first. It also covers `git push --no-verify` and a repo-local `core.hooksPath`, which skip git hooks. Errors, timeouts and an unclear repo (a `GIT_DIR`/`GIT_WORK_TREE` setting, `popd`) deny the push (fail-closed). |
 | 2. Global git hooks (`src/git-hooks/`) | Install sets the global `core.hooksPath`. `pre-push` scans the exact range git is about to send: every commit not yet on the remote, annotated tag messages included. Then it calls your previous global hook and the repo's own `.git/hooks/<name>` with the same arguments and stdin, so existing hooks keep working. |
 | 3. Scanner (`src/push_scan.ps1`) | Scans commit diffs, commit messages, author/committer lines, file names and tag messages. Findings are masked (first 3 characters). Settings in the repo that can run code (fsmonitor, textconv, external diff, signature programs, replace refs) are turned off while it runs. |
 
@@ -136,7 +136,7 @@ Based on each project's README as read on 2026-12-16. Their features may have ch
 | | agent-push-sentry | [git-customs](https://github.com/jackchuka/git-customs) | [push-guard](https://github.com/Dragon-Lady/push-guard) | [agent-guard](https://github.com/JeongJaeSoon/agent-guard) |
 |---|---|---|---|---|
 | Agent hook before `git push` | Yes (Claude Code) | No | No | Yes (Claude Code, Codex) |
-| What the agent hook scans | Every commit not on a remote | n/a | n/a | Staged lines only |
+| What the agent hook scans | Every commit not yet on the target remote | n/a | n/a | Staged lines only |
 | Global install, chains existing hooks | Yes | Yes (also lefthook/husky) | No (per repo, by design) | Not documented |
 | Pre-push scan of the full push range | Yes | Yes (public remotes only) | Yes | No (pre-commit) |
 | User name / machine name, detected automatically | Yes | Not documented | Yes | Not documented |
@@ -162,7 +162,9 @@ These are the honest gaps of v1:
   global pre-push hook still scans it (unless it is skipped as above).
 - **Pattern-based.** The rules catch common token formats and the values you list. A bare random secret with no
   known prefix and no key-like name in front of it can get through. gitleaks helps here.
-- **gitleaks reads the repo's own `.gitleaks.toml`** if there is one, so a repo can allow-list its own findings.
+- **gitleaks uses its default rules only.** The pushed repo cannot silence it: its `.gitleaks.toml`, a
+  `.gitleaksignore` in the repo or current folder and `gitleaks:allow` comments are ignored. To accept a known
+  finding, put a `.gitleaksignore` in the install folder (`%USERPROFILE%\.agent-push-sentry`).
 - **Windows only.** macOS/Linux are not supported yet.
 
 ## Tests

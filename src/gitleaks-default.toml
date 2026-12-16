@@ -1,0 +1,4 @@
+# Fixed gitleaks config for agent-push-sentry: the default rules only. Passed with --config so the scanned repo's own
+# .gitleaks.toml (or GITLEAKS_CONFIG) cannot allow-list findings.
+[extend]
+useDefault = true

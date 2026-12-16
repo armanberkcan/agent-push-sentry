@@ -28,6 +28,10 @@ ERROR_S = fake_scanner("[Console]::Error.WriteLine('ERROR: not a git repository'
 SLOW_S = fake_scanner("Start-Sleep 30; exit 0")
 
 
+def paths(command, ps=False, cwd=C):
+    return [p for p, _ in ph.pushes(command, ps, cwd)]
+
+
 def run_hook(stdin):
     p = subprocess.run([sys.executable, "-I", os.path.join(SRC, "claude_hook.py")], input=stdin.encode("utf-8"),
                        capture_output=True)
@@ -45,20 +49,32 @@ class Parse(unittest.TestCase):
             "git -c alias.p=push p": [C], "x=1 && git push --force": [C], "cd sub && bash -c 'cd ..' && git push": [SUB],
         }
         for k, v in cases.items():
-            self.assertEqual(ph.pushes(k, False, C), v, k)
-        self.assertEqual(ph.pushes("Set-Location sub; git push", True, C), [SUB])
+            self.assertEqual(paths(k), v, k)
+        self.assertEqual(paths("Set-Location sub; git push", True), [SUB])
 
     def test_negative(self):
         for k in ["git log", "git status", 'echo "git push"', "echo 'git push later'", 'git commit -m "push scan"',
                   "cat <<'EOF'\ngit push\nEOF", "git push-nothing", "ls push", "npm run push", "grep -rn 'git push' ."]:
-            self.assertEqual(ph.pushes(k, False, C), [], k)
-        self.assertEqual(ph.pushes("Write-Host 'git push'", True, C), [])
+            self.assertEqual(paths(k), [], k)
+        self.assertEqual(paths("Write-Host 'git push'", True), [])
 
     def test_unknown_and_unc(self):
         for k in ("git -C $D push", "cd $HOME/x && git push", "git --git-dir=x/.git push", "x=push; git $x",
                   "powershell -enc abc push", "iex $k # push"):
-            self.assertEqual(ph.pushes(k, k.startswith("iex"), C), [ph.UNKNOWN], k)
-        self.assertEqual(ph.pushes("git -C //server/share push", False, C), ["UNC"])
+            self.assertEqual(paths(k, k.startswith("iex")), [ph.UNKNOWN], k)
+        self.assertEqual(paths("git -C //server/share push"), ["UNC"])
+
+    def test_ambiguous_repo_context(self):
+        # popd / Pop-Location return to an untracked directory: the repo is unknown (fail-closed)
+        self.assertEqual(paths("pushd sub && popd && git push"), [ph.UNKNOWN])
+        self.assertEqual(paths("Push-Location sub; Pop-Location; git push", True), [ph.UNKNOWN])
+
+    def test_push_target_remote(self):
+        cases = {"git push": None, "git push public main": "public", "git push --no-verify -u public": "public",
+                 "git push -o ci.skip origin": "origin", "git push --repo=pub": "pub", "git push --repo pub x": "x",
+                 "git -c alias.p=push p mirror": "mirror"}
+        for k, v in cases.items():
+            self.assertEqual(ph.pushes(k, False, C), [(C, v)], k)
         self.assertEqual(ph.resolve("C:/x", "/c/Users/username"), os.path.normpath("c:/Users/username"))
 
 
@@ -72,6 +88,13 @@ class Decide(unittest.TestCase):
         self.assertEqual(self.decide("git status", FOUND_S), (0, ""))  # no push: scanner not called
         self.assertEqual(self.decide("ls", ERROR_S), (0, ""))
 
+    def test_remote_passed_to_scanner(self):
+        s = os.path.join(FAKES, "remote.ps1")
+        with open(s, "w", encoding="utf-8") as f:
+            f.write("param([string]$Path, [switch]$Quick, [string]$Remote)\nif ($Remote -eq 'public') { exit 0 }; exit 2")
+        self.assertEqual(self.decide("git push --no-verify public main", s), (0, ""))
+        self.assertEqual(self.decide("git push", s)[0], 2)  # no target given: -Remote not passed
+
     def test_findings_and_errors_fail_closed(self):
         code, m = self.decide("git -C sub push", FOUND_S)
         self.assertTrue(code == 2 and "personal data" in m and "(jan***)" in m and SUB in m, m)
@@ -83,6 +106,10 @@ class Decide(unittest.TestCase):
         for k in ("git -C $D push", "git push", "git -C //s/p push"):
             code, m = self.decide(k, CLEAN_S, cwd=None if k == "git push" else C)
             self.assertTrue(code == 2 and ("determine" in m or "UNC" in m), (k, m))
+        for k, ps in (("GIT_DIR=x/.git git push --no-verify", False), ("$env:GIT_DIR='x'; git push", True),
+                      ("export GIT_WORK_TREE=x && git push", False), ("pushd sub && popd && git push", False)):
+            code, m = self.decide(k, CLEAN_S, ps=ps)
+            self.assertTrue(code == 2 and ("unclear" in m or "determine" in m), (k, m))
         code, m = self.decide("echo x && " + "a" * 600_000 + " git push", CLEAN_S)
         self.assertTrue(code == 2 and "too long" in m)
 

@@ -53,6 +53,8 @@ try {
     $state = Get-Content -Raw (Join-Path $dest 'state.json') | ConvertFrom-Json
     if ($state.previousHooksPath -ne $prevRaw) { throw 'previous hooksPath not saved' }
     if ([IO.File]::ReadAllText((Join-Path $dest 'blocklist.txt')) -ne [IO.File]::ReadAllText((Join-Path $repoRoot 'blocklist.example.txt'))) { throw 'blocklist not copied from the template' }
+    # Notepad is started by absolute path (a notepad.exe in the current folder/PATH must not run)
+    if ([IO.File]::ReadAllText((Join-Path $repoRoot 'install.ps1')) -notmatch "Start-Process \(Join-Path \`$env:WINDIR 'System32\\notepad\.exe'\)") { throw 'Notepad not started by absolute path' }
     if ($r[1] -match 'Notepad' -or (Get-CimInstance Win32_Process -Filter "Name='notepad.exe'" | Where-Object { $_.CommandLine -like "*$t*" })) { throw 'Notepad opened despite -NoOpen' }
     $userList = "# mine`nmy-own-word`n"; [IO.File]::WriteAllText((Join-Path $dest 'blocklist.txt'), $userList)
     if (-not (Test-Path $state.settingsBackup) -or [IO.File]::ReadAllText($state.settingsBackup) -ne $orig) { throw 'settings backup missing' }

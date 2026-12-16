@@ -76,4 +76,4 @@ try {
 Write-Output "agent-push-sentry installed in $dest"
 Write-Output "Claude Code hook: $r. Global core.hooksPath: $hooksDir$(if ($prev) { " (previous hooks chained: $prev)" })"
 Write-Output "Next: put your own words (real name, company, private paths) in $list"
-if (-not $NoOpen) { Write-Output 'Opening it in Notepad...'; Start-Process notepad.exe -ArgumentList "`"$list`"" }  # no wait
+if (-not $NoOpen) { Write-Output 'Opening it in Notepad...'; Start-Process (Join-Path $env:WINDIR 'System32\notepad.exe') -ArgumentList "`"$list`"" }  # no wait; absolute path: no current-folder/PATH lookup

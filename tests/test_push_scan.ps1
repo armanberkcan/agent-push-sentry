@@ -8,7 +8,7 @@ New-Item -ItemType Directory $d | Out-Null
 # Under EAP=Stop, PS 5.1 turns git stderr warnings (LF/CRLF) from 2>&1 into errors; every git call goes through here with Continue
 function GitS { $ErrorActionPreference = 'Continue'; & git @args 2>&1 | Out-Null; if ($LASTEXITCODE) { throw "git $args" } }
 function G { GitS -C $d @args }
-function Run([string]$l = $list, [string]$y = $d, [switch]$Quick) { $ErrorActionPreference = 'Continue'; $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $Script -Path $y -List $l @(if ($Quick) { "-Quick" }) 2>&1 | Out-String; @($LASTEXITCODE, $o) }
+function Run([string]$l = $list, [string]$y = $d, [switch]$Quick, [string]$Remote) { $ErrorActionPreference = 'Continue'; $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $Script -Path $y -List $l @(if ($Quick) { "-Quick" }) @(if ($Remote) { '-Remote', $Remote }) 2>&1 | Out-String; @($LASTEXITCODE, $o) }
 function Put([string]$name, [string]$content) { [System.IO.File]::WriteAllText((Join-Path $d $name), $content) }
 
 $word = 'zebra' + 'quill'
@@ -72,6 +72,14 @@ try {
     G checkout -q -b side; Put 'side.txt' ('home: C:' + '\Users\' + 'fakePerson'); G add -A; G commit -q -m 'side'; G checkout -q -
     $r = Run -Quick; if ($r[0] -ne 1 -or $r[1] -notmatch 'side\.txt:1: user home path') { throw "quick: other local branch not scanned: $($r[1])" }
     G branch -q -D side; G rm -q tracked.txt; G commit -q -m 'drop tracked'; G push -q
+    # 4b2) -Quick excludes only the target remote: a commit already on another remote is still scanned
+    $priv = Join-Path $t 'priv.git'; GitS init -q --bare $priv; G remote add priv $priv
+    G commit -q --allow-empty -m "priv $word"; G push -q priv HEAD:main
+    foreach ($x in '', 'origin', $priv) {
+        $r = Run -Quick -Remote $x; if ($r[0] -ne 1 -or $r[1] -notmatch '\(message\): blocklist') { throw "quick target '$x': commit on another remote skipped: $($r[1])" }
+    }
+    $r = Run -Quick -Remote priv; if ($r[0] -ne 0) { throw "quick target priv: commit already there was scanned: $($r[1])" }
+    G reset -q --hard HEAD~1; G remote remove priv
 
     # 4c) a message line equal to the old fixed end marker must not hide the rest of the message
     G commit -q --allow-empty -m "subject`n`n@@@SON`n$word"
@@ -129,16 +137,25 @@ try {
     # 8) optional gitleaks over the same range: missing -> NOTE + CLEAN; clean/leak/error/timeout via a fake gitleaks.cmd
     $d4 = Join-Path $t 'gl'; GitS init -q -b main $d4; GitS -C $d4 config user.name 'Test'; GitS -C $d4 config commit.gpgsign false
     GitS -C $d4 config user.email ('1+test@users.' + 'noreply.github.com'); GitS -C $d4 commit -q --allow-empty -m 'clean'
+    [IO.File]::WriteAllText((Join-Path $d4 'note.txt'), "plain text`n"); GitS -C $d4 add -A; GitS -C $d4 commit -q -m 'note'
     $r = Run $list $d4 -Quick
     if ($r[0] -ne 0 -or $r[1] -notmatch 'NOTE: gitleaks not found' -or $r[1] -notmatch 'CLEAN') { throw "gitleaks missing: $($r[1])" }
     $fake = Join-Path $t 'fakebin'; New-Item -ItemType Directory $fake | Out-Null
     $env:FAKE_GL_LOG = Join-Path $t 'gl-args.txt'
-    [IO.File]::WriteAllText((Join-Path $fake 'gitleaks.cmd'), "@echo off`r`necho %*>>`"%FAKE_GL_LOG%`"`r`nif `"%FAKE_GL%`"==`"leak`" exit /b 3`r`nif `"%FAKE_GL%`"==`"error`" exit /b 7`r`nif `"%FAKE_GL%`"==`"hang`" ping -n 60 127.0.0.1 >nul`r`nexit /b 0`r`n")
-    $env:PATH = "$fake;$env:PATH"
+    [IO.File]::WriteAllText((Join-Path $fake 'gitleaks.cmd'), "@echo off`r`necho %*>>`"%FAKE_GL_LOG%`"`r`necho INF %FAKE_GL_N% commits scanned. 1>&2`r`nif `"%FAKE_GL%`"==`"errline`" echo ERR [git] fatal: bad revision 1>&2`r`nif `"%FAKE_GL%`"==`"leak`" exit /b 3`r`nif `"%FAKE_GL%`"==`"error`" exit /b 7`r`nif `"%FAKE_GL%`"==`"hang`" ping -n 60 127.0.0.1 >nul`r`nexit /b 0`r`n")
+    $env:PATH = "$fake;$env:PATH"; $env:FAKE_GL_N = '1'
     $env:FAKE_GL = 'ok'; $r = Run $list $d4 -Quick
     if ($r[0] -ne 0 -or $r[1] -match 'NOTE' -or $r[1] -notmatch 'CLEAN') { throw "gitleaks clean: $($r[1])" }
     $a = Get-Content -Raw $env:FAKE_GL_LOG
-    if ($a -notmatch [regex]::Escape('git --log-opts="--root --text --no-ext-diff --no-textconv --no-show-signature HEAD --branches --tags --not --remotes" --redact')) { throw "gitleaks args: $a" }
+    # no origin in this repo: nothing is excluded; fixed config / ignore path from the install folder / gitleaks:allow ignored
+    if ($a -notmatch ([regex]::Escape('git --log-opts="--root --text --diff-merges=first-parent --no-ext-diff --no-textconv --no-show-signature HEAD --branches --tags" --config "') + '[^"]+\\gitleaks-default\.toml" --gitleaks-ignore-path "[^"]+" --ignore-gitleaks-allow --redact')) { throw "gitleaks args: $a" }
+    if (-not (Test-Path -LiteralPath (Join-Path (Split-Path $Script) 'gitleaks-default.toml'))) { throw 'gitleaks-default.toml missing' }
+    # exit 0 is not trusted alone: an ERR line or fewer scanned commits than the range has fail closed
+    $env:FAKE_GL = 'errline'; $r = Run $list $d4 -Quick
+    if ($r[0] -ne 2 -or $r[1] -notmatch 'gitleaks reported an error') { throw "gitleaks ERR line: $($r[1])" }
+    $env:FAKE_GL = 'ok'; $env:FAKE_GL_N = '0'; $r = Run $list $d4 -Quick
+    if ($r[0] -ne 2 -or $r[1] -notmatch 'fewer commits than expected \(1\)') { throw "gitleaks short count: $($r[1])" }
+    $env:FAKE_GL_N = '1' 
     $env:FAKE_GL = 'leak'; $r = Run $list $d4 -Quick
     if ($r[0] -ne 1 -or $r[1] -notmatch 'gitleaks: leaks found') { throw "gitleaks leak: $($r[1])" }
     $env:FAKE_GL = 'error'; $r = Run $list $d4 -Quick
@@ -158,6 +175,20 @@ try {
         $sha = (git -C $d4 rev-parse HEAD).Trim()
         $ErrorActionPreference = 'Continue'; $o = "refs/heads/main $sha refs/heads/main $('0' * 40)" | & powershell -NoProfile -ExecutionPolicy Bypass -File $Script -Path $d4 -List $list -PrePush origin 2>&1 | Out-String; $rc = $LASTEXITCODE; $ErrorActionPreference = 'Stop'
         if ($rc -ne 1 -or $o -notmatch 'gitleaks: leaks found') { throw "real gitleaks pre-push: $o" }
+        # push to a path ending in \ (git push C:\x\ main): must not break the --log-opts quoting and skip gitleaks
+        $ErrorActionPreference = 'Continue'; $o = "refs/heads/main $sha refs/heads/main $('0' * 40)" | & powershell -NoProfile -ExecutionPolicy Bypass -File $Script -Path $d4 -List $list -PrePush 'C:\x\' 2>&1 | Out-String; $rc = $LASTEXITCODE; $ErrorActionPreference = 'Stop'
+        if ($rc -ne 1 -or $o -notmatch 'gitleaks: leaks found') { throw "real gitleaks, remote ending in backslash: $o" }
+        # repo content cannot silence gitleaks: .gitleaks.toml allow-list, .gitleaksignore in the repo root (= cwd), gitleaks:allow comment
+        GitS -C $d4 reset -q --hard HEAD~1
+        [IO.File]::WriteAllText((Join-Path $d4 '.gitleaks.toml'), "[allowlist]`npaths = ['.*']`n")
+        [IO.File]::WriteAllText((Join-Path $d4 'age.txt'), 'AGE-SECRET-' + 'KEY-1' + ('QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L' * 2).Substring(0, 58) + " # gitleaks" + ":allow`n")
+        GitS -C $d4 add -A; GitS -C $d4 commit -q -m 'age allowed'
+        $rep = Join-Path $t 'gl.json'
+        $ErrorActionPreference = 'Continue'; & $realGitleaks.Source git --no-banner --config (Join-Path (Split-Path $Script) 'gitleaks-default.toml') --ignore-gitleaks-allow --log-opts=-1 --report-format json --report-path $rep $d4 2>&1 | Out-Null; $ErrorActionPreference = 'Stop'
+        $fp = @(Get-Content -Raw $rep | ConvertFrom-Json)[0].Fingerprint; if (-not $fp) { throw 'no gitleaks fingerprint' }
+        [IO.File]::WriteAllText((Join-Path $d4 '.gitleaksignore'), "$fp`n")
+        Push-Location $d4; try { $r = Run $list $d4 -Quick } finally { Pop-Location }
+        if ($r[0] -ne 1 -or $r[1] -notmatch 'gitleaks: leaks found') { throw "repo content silenced gitleaks: $($r[1])" }
     } else { Write-Output 'SKIP: real gitleaks not installed' }
 } finally { $env:PATH = $oldPath; $env:USERNAME, $env:COMPUTERNAME, $env:USERPROFILE = $oldUser, $oldHost, $oldHome; Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Output 'OK: push_scan tests passed'
