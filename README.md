@@ -36,6 +36,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
 ```
 
 - The files are copied to `%USERPROFILE%\.agent-push-sentry\`.
+- Your blocklist is created from the template (only if you do not have one yet) and opened in Notepad.
 - The global `core.hooksPath` is pointed there. The previous value is saved in `state.json` and chained.
 - `%USERPROFILE%\.claude\settings.json` is backed up (timestamped copy), then the hook entry is added once.
   If the file is not valid JSON, install stops with exit 2 and changes nothing.
@@ -52,8 +53,10 @@ your customers. It is only read on your machine.
 It lives outside every repo, so it is never committed or pushed. Only the made-up template `blocklist.example.txt`
 is in this repo.
 
-**2. How it is created.** `install.ps1` copies `blocklist.example.txt` there once, if the file does not exist yet.
-Running install again never overwrites it, and uninstall keeps it. To create it by hand:
+**2. How it is created.** If the file does not exist, `install.ps1` copies the made-up template
+`blocklist.example.txt` there and opens it in Notepad when the install finishes. Replace the examples with your own
+values and save. If the file already exists, install never overwrites it, and uninstall keeps it.
+Use `install.ps1 -NoOpen` if you do not want Notepad to open. To open it later or create it by hand:
 
 ```powershell
 New-Item -ItemType Directory -Force "$env:USERPROFILE\.agent-push-sentry" | Out-Null

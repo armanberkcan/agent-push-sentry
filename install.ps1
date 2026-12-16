@@ -1,10 +1,11 @@
 # Installs agent-push-sentry for the current user. Run: powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
-# 1) copies src\ to %USERPROFILE%\.agent-push-sentry (blocklist.txt is created from the template once, never overwritten)
+# 1) copies src\ to %USERPROFILE%\.agent-push-sentry (blocklist.txt is created from the template once, never overwritten,
+#    and opened in Notepad at the end; -NoOpen skips that)
 # 2) points the global core.hooksPath at its git-hooks; the previous value is saved in state.json and chained (_chain.sh)
 # 3) registers the Claude Code PreToolUse hook in %USERPROFILE%\.claude\settings.json (timestamped backup first, never twice)
 # -MinPowerShell: minimum PowerShell version (default 5.1; the tests raise it to exercise the version check).
 # Exit: 0 installed, 1 prerequisite missing / install failed (rolled back), 2 settings.json is not valid JSON (nothing changed).
-param([version]$MinPowerShell = '5.1')
+param([version]$MinPowerShell = '5.1', [switch]$NoOpen)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 $src = Join-Path $PSScriptRoot 'src'
@@ -75,3 +76,4 @@ try {
 Write-Output "agent-push-sentry installed in $dest"
 Write-Output "Claude Code hook: $r. Global core.hooksPath: $hooksDir$(if ($prev) { " (previous hooks chained: $prev)" })"
 Write-Output "Next: put your own words (real name, company, private paths) in $list"
+if (-not $NoOpen) { Write-Output 'Opening it in Notepad...'; Start-Process notepad.exe -ArgumentList "`"$list`"" }  # no wait

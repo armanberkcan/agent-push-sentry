@@ -15,10 +15,10 @@ function Profile([string]$name) {
     [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, '')
     $h
 }
-# uninstall gets -TrashDir: the real Recycle Bin is never used by the tests
+# uninstall gets -TrashDir (the real Recycle Bin is never used), install gets -NoOpen
 function Run([string]$script, [string[]]$more = @()) {
     $ErrorActionPreference = 'Continue'
-    if ($script -eq 'uninstall.ps1') { $more += @('-TrashDir', (Join-Path $t 'trash')) }
+    if ($script -eq 'uninstall.ps1') { $more += @('-TrashDir', (Join-Path $t 'trash')) } else { $more += '-NoOpen' }  # never open Notepad in tests
     $o = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot $script) @more 2>&1 | Out-String; @($LASTEXITCODE, $o)
 }
 function GitS { $ErrorActionPreference = 'Continue'; $o = & git @args 2>&1 | Out-String; if ($LASTEXITCODE) { throw "git $args : $o" }; $o }
@@ -52,9 +52,12 @@ try {
     if ((GitS config --global --get core.hooksPath).Trim() -ne (Fwd (Join-Path $dest 'git-hooks'))) { throw 'hooksPath not set' }
     $state = Get-Content -Raw (Join-Path $dest 'state.json') | ConvertFrom-Json
     if ($state.previousHooksPath -ne $prevRaw) { throw 'previous hooksPath not saved' }
-    if (-not (Test-Path (Join-Path $dest 'blocklist.txt'))) { throw 'blocklist not created' }
+    if ([IO.File]::ReadAllText((Join-Path $dest 'blocklist.txt')) -ne [IO.File]::ReadAllText((Join-Path $repoRoot 'blocklist.example.txt'))) { throw 'blocklist not copied from the template' }
+    if ($r[1] -match 'Notepad' -or (Get-CimInstance Win32_Process -Filter "Name='notepad.exe'" | Where-Object { $_.CommandLine -like "*$t*" })) { throw 'Notepad opened despite -NoOpen' }
+    $userList = "# mine`nmy-own-word`n"; [IO.File]::WriteAllText((Join-Path $dest 'blocklist.txt'), $userList)
     if (-not (Test-Path $state.settingsBackup) -or [IO.File]::ReadAllText($state.settingsBackup) -ne $orig) { throw 'settings backup missing' }
     $r = Run 'install.ps1'; if ($r[0] -ne 0) { throw "second install: $($r[1])" }
+    if ([IO.File]::ReadAllText((Join-Path $dest 'blocklist.txt')) -ne $userList) { throw 'second install overwrote the user blocklist' }
     $json = Get-Content -Raw $settings
     if (([regex]::Matches($json, 'claude_hook\.py')).Count -ne 1) { throw 'hook entry count is not 1 after two installs' }
     if ($json -notmatch '"timeout": 60' -or $json -notmatch '"command": "other"') { throw 'settings content wrong' }
@@ -89,7 +92,6 @@ try {
     $ErrorActionPreference = 'Continue'; $in | & py -3 -I (Join-Path $dest 'claude_hook.py') 2>&1 | Out-Null; $rc = $LASTEXITCODE; $ErrorActionPreference = 'Stop'
     if ($rc -ne 2) { throw "Claude hook did not deny --no-verify push: $rc" }
 
-    $userList = "# mine`nmy-own-word`n"; [IO.File]::WriteAllText((Join-Path $dest 'blocklist.txt'), $userList)
     $r = Run 'uninstall.ps1'; if ($r[0] -ne 0) { throw "uninstall: $($r[1])" }
     if ([IO.File]::ReadAllText((Join-Path $dest 'blocklist.txt')) -ne $userList) { throw 'uninstall changed the user blocklist' }
     if (-not (Test-Path (Join-Path $t 'trash\claude_hook.py.*')) -or (Test-Path (Join-Path $t 'trash\blocklist.txt*'))) { throw 'files not moved to the test trash folder (or blocklist moved)' }
