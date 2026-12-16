@@ -5,8 +5,10 @@
 #   pushed shas, minus the remote shas and everything already on <remote> (one git log); annotated tag messages are scanned too.
 # Blocklist (one word/regex per line, # comment) lives outside the repo; template: blocklist.example.txt
 # Exception line: !<repo-folder-name>/<path relative to repo> -> ONLY blocklist matches are muted in that file (emails/paths/tokens still found).
+# gitleaks (optional, not bundled): if it is on PATH the same commit range is scanned with it too; leaks -> finding,
+#   error/timeout (-GitleaksTimeout seconds) -> exit 2 (fail-closed). Not on PATH -> one NOTE line, built-in rules only.
 # Exit: 0 CLEAN, 1 findings, 2 usage/environment error. Found values are masked (first 3 characters), never printed in full.
-param([string]$Path = (Get-Location).Path, [string]$List = (Join-Path $env:USERPROFILE '.agent-push-sentry\blocklist.txt'), [switch]$Quick, [string]$PrePush)
+param([string]$Path = (Get-Location).Path, [string]$List = (Join-Path $env:USERPROFILE '.agent-push-sentry\blocklist.txt'), [switch]$Quick, [string]$PrePush, [int]$GitleaksTimeout = 30)
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 function Stop-Scan([string]$m) { [Console]::Error.WriteLine("ERROR: $m"); exit 2 }
 
@@ -124,6 +126,30 @@ if ($range) {
         elseif ($s.StartsWith(' ')) { $no++ }
     }
     if ($LASTEXITCODE -ne 0) { Stop-Scan "git log failed (code $LASTEXITCODE); scan incomplete" }  # must not end as a silent CLEAN
+}
+
+# 3) Optional gitleaks over the same range. The Claude hook's own 50 s budget kills this whole script, so the total stays under it.
+if ($range) {
+    $gl = Get-Command gitleaks -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $gl) { Write-Output 'NOTE: gitleaks not found on PATH; only built-in rules were used (recommended: winget install --id Gitleaks.Gitleaks -e)' }
+    else {
+        # gitleaks splits --log-opts on spaces: only plain revisions pass; anything option-like fails closed
+        $glRange = foreach ($a in $range) {
+            if ($a -eq '--end-of-options') { continue }
+            if ($a -match '^--remotes=.*\s') { continue }  # pushing to a URL with spaces: it matches no remote-tracking ref anyway
+            if ($a -match '[\s"]|^-(?!-(not|branches|tags|remotes(=\S+)?)$)') { Stop-Scan 'unexpected revision argument for gitleaks; scan incomplete' }
+            $a
+        }
+        $si = New-Object System.Diagnostics.ProcessStartInfo $gl.Source
+        $si.UseShellExecute = $false
+        $si.EnvironmentVariables['GIT_NO_REPLACE_OBJECTS'] = '1'
+        # repo config must not run code here either: no textconv / external diff / signature program
+        $si.Arguments = 'git --log-opts="--root --text --no-ext-diff --no-textconv --no-show-signature {0}" --redact --no-banner --no-color --log-level warn --exit-code 3 --timeout {1} "{2}"' -f ($glRange -join ' '), $GitleaksTimeout, $root
+        $p = [System.Diagnostics.Process]::Start($si)
+        if (-not $p.WaitForExit(($GitleaksTimeout + 5) * 1000)) { & taskkill.exe /T /F /PID $p.Id 2>&1 | Out-Null; Stop-Scan 'gitleaks timed out; scan incomplete' }
+        if ($p.ExitCode -eq 3) { $findings.Add('gitleaks: leaks found in the pushed commits (details: gitleaks git -v)') }
+        elseif ($p.ExitCode -ne 0) { Stop-Scan "gitleaks failed (code $($p.ExitCode)); scan incomplete" }
+    }
 }
 
 if ($findings.Count) { $findings; Write-Output "FINDINGS: $($findings.Count) (do not push; fix it or clean the history)"; exit 1 }

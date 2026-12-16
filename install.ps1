@@ -2,7 +2,9 @@
 # 1) copies src\ to %USERPROFILE%\.agent-push-sentry (blocklist.txt is created from the template once, never overwritten)
 # 2) points the global core.hooksPath at its git-hooks; the previous value is saved in state.json and chained (_chain.sh)
 # 3) registers the Claude Code PreToolUse hook in %USERPROFILE%\.claude\settings.json (timestamped backup first, never twice)
+# -MinPowerShell: minimum PowerShell version (default 5.1; the tests raise it to exercise the version check).
 # Exit: 0 installed, 1 prerequisite missing / install failed (rolled back), 2 settings.json is not valid JSON (nothing changed).
+param([version]$MinPowerShell = '5.1')
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 $src = Join-Path $PSScriptRoot 'src'
@@ -16,7 +18,7 @@ function Py { $ErrorActionPreference = 'Continue'; & $py.Source -3 -I @args }
 function GitCfg { $ErrorActionPreference = 'Continue'; $o = & git config --global @args 2>$null; @($LASTEXITCODE, $o) }
 
 # --- prerequisites: checked before anything is changed ---
-if ($PSVersionTable.PSVersion -lt [version]'5.1') { Fail "Windows PowerShell 5.1 or newer is required (found $($PSVersionTable.PSVersion))." }
+if ($PSVersionTable.PSVersion -lt $MinPowerShell) { Fail "Windows PowerShell $MinPowerShell or newer is required (found $($PSVersionTable.PSVersion))." }
 if (-not (Test-Path -LiteralPath 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe')) { Fail 'Windows PowerShell (powershell.exe) was not found.' }
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Fail 'Git for Windows is required: https://git-scm.com/download/win' }
 $py = Get-Command py -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1

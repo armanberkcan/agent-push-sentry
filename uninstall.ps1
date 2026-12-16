@@ -2,7 +2,9 @@
 # 1) global core.hooksPath goes back to the value saved at install (unset if there was none), only if it still points at us
 # 2) only our entry is removed from %USERPROFILE%\.claude\settings.json (other content kept)
 # 3) installed files go to the Recycle Bin; your blocklist.txt is kept (delete it yourself if you want)
+# -TrashDir <folder>: move the files there instead of the Recycle Bin (used by the tests so the real Recycle Bin stays untouched).
 # Exit: 0 removed, 1 not installed / failed, 2 settings.json is not valid JSON (nothing changed).
+param([string]$TrashDir)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 $dest = Join-Path $env:USERPROFILE '.agent-push-sentry'
@@ -37,14 +39,16 @@ if ($curPath -and $curPath.Replace('\', '/').TrimEnd('/') -ieq $hooksDir) {
     Write-Warning "global core.hooksPath no longer points at agent-push-sentry ($curPath); left as is."
 }
 
-# 3) files -> Recycle Bin, except blocklist.txt
+# 3) files -> Recycle Bin (or -TrashDir), except blocklist.txt
 Add-Type -AssemblyName Microsoft.VisualBasic
-$list = Join-Path $dest 'blocklist.txt'
-# compared by name: USERPROFILE may be a short (8.3) path, so FullName comparison is unreliable
-foreach ($item in Get-ChildItem -LiteralPath $dest -Force | Where-Object { $_.Name -ne 'blocklist.txt' }) {
+function Remove-ToTrash($item) {
+    if ($TrashDir) { New-Item -ItemType Directory -Force $TrashDir | Out-Null; Move-Item -LiteralPath $item.FullName -Destination (Join-Path $TrashDir "$($item.Name).$([guid]::NewGuid().ToString('N'))"); return }
     if ($item.PSIsContainer) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($item.FullName, 'OnlyErrorDialogs', 'SendToRecycleBin') }
     else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($item.FullName, 'OnlyErrorDialogs', 'SendToRecycleBin') }
 }
+$list = Join-Path $dest 'blocklist.txt'
+# compared by name: USERPROFILE may be a short (8.3) path, so FullName comparison is unreliable
+foreach ($item in Get-ChildItem -LiteralPath $dest -Force | Where-Object { $_.Name -ne 'blocklist.txt' }) { Remove-ToTrash $item }
 if (Test-Path -LiteralPath $list) { Write-Output "Kept your blocklist: $list (delete it yourself if you no longer need it)" }
-else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($dest, 'OnlyErrorDialogs', 'SendToRecycleBin') }
+else { Remove-ToTrash (Get-Item -LiteralPath $dest) }
 Write-Output 'agent-push-sentry removed.'

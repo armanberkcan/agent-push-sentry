@@ -1,0 +1,6 @@
+#!/bin/sh
+# Development gate for this repo only (not part of the product): gitleaks over the staged changes.
+# Enable once per clone: printf '#!/bin/sh\nexec .githooks/pre-commit "$@"\n' > .git/hooks/pre-commit
+# (the global agent-push-sentry wrapper chains to .git/hooks/pre-commit).
+command -v gitleaks >/dev/null 2>&1 || { echo "pre-commit: gitleaks not on PATH; commit stopped." >&2; exit 1; }
+exec gitleaks git --pre-commit --redact --staged --verbose --no-banner

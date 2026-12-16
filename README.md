@@ -1,0 +1,177 @@
+# agent-push-sentry
+
+Stops `git push` from publishing your **personal data** (Windows user name, machine name, e-mail, local
+`C:\Users\<you>` paths, your own blocklist words) and common **secrets** (GitHub/AWS/Stripe/Slack/Google tokens,
+`sk-` keys, private keys, passwords in URLs). It checks every commit you are about to push, whether you or an AI
+coding agent (Claude Code) runs the push.
+
+Windows only. No network access: nothing is sent anywhere.
+
+## Three layers
+
+| Layer | What it does |
+|---|---|
+| 1. Claude Code hook (`src/claude_hook.py`) | A `PreToolUse` hook for the Bash and PowerShell tools. Any `git push` the agent runs (also inside `&&` chains, `bash -c`, `cmd /c`, `powershell -Command`) is scanned first. It also covers `git push --no-verify` and a repo-local `core.hooksPath`, which skip git hooks. Errors and timeouts deny the push (fail-closed). |
+| 2. Global git hooks (`src/git-hooks/`) | Install sets the global `core.hooksPath`. `pre-push` scans the exact range git is about to send: every commit not yet on the remote, annotated tag messages included. Then it calls your previous global hook and the repo's own `.git/hooks/<name>` with the same arguments and stdin, so existing hooks keep working. |
+| 3. Scanner (`src/push_scan.ps1`) | Scans commit diffs, commit messages, author/committer lines, file names and tag messages. Findings are masked (first 3 characters). Settings in the repo that can run code (fsmonitor, textconv, external diff, signature programs, replace refs) are turned off while it runs. |
+
+**gitleaks (optional, recommended).** If [gitleaks](https://github.com/gitleaks/gitleaks) is on your `PATH`, the
+same commit range is also scanned with gitleaks and its findings deny the push. If gitleaks fails or times out,
+the push is denied too. If gitleaks is not installed you get a one-line note and the built-in rules still run.
+
+```powershell
+winget install --id Gitleaks.Gitleaks -e
+```
+
+## Requirements
+
+Windows PowerShell 5.1, Git for Windows, Python 3.9+ with the `py` launcher, Claude Code (only for layer 1).
+
+## Install
+
+```powershell
+git clone <this repo>
+cd agent-push-sentry
+powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
+```
+
+- The files are copied to `%USERPROFILE%\.agent-push-sentry\`.
+- The global `core.hooksPath` is pointed there. The previous value is saved in `state.json` and chained.
+- `%USERPROFILE%\.claude\settings.json` is backed up (timestamped copy), then the hook entry is added once.
+  If the file is not valid JSON, install stops with exit 2 and changes nothing.
+- If a prerequisite is missing, install stops with a clear message and changes nothing.
+
+Next: [configure your blocklist](#configure-your-blocklist).
+
+## Configure your blocklist
+
+The blocklist holds the words that are personal to you and that no rule can guess: your real name, your company,
+your customers. It is only read on your machine.
+
+**1. Where it is.** `%USERPROFILE%\.agent-push-sentry\blocklist.txt` (for example `C:\Users\<you>\.agent-push-sentry\blocklist.txt`).
+It lives outside every repo, so it is never committed or pushed. Only the made-up template `blocklist.example.txt`
+is in this repo.
+
+**2. How it is created.** `install.ps1` copies `blocklist.example.txt` there once, if the file does not exist yet.
+Running install again never overwrites it, and uninstall keeps it. To create it by hand:
+
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.agent-push-sentry" | Out-Null
+notepad "$env:USERPROFILE\.agent-push-sentry\blocklist.txt"
+```
+
+Save it as UTF-8. If the file is missing, every scan stops with exit 2 and the push is denied.
+
+**3. Line format.**
+
+- One entry per line. Spaces at the start and end of a line are ignored. Empty lines are ignored.
+- A line starting with `#` is a comment.
+- Matching is case-insensitive (`jane` also matches `JANE` and `Jane`).
+- Each line is a **regular expression** (.NET syntax), not plain text. Most words work as they are. Put a `\` before
+  the special characters `. \ + * ? ( ) [ ] { } | ^ $` if you mean them literally: `example\.com`, not `example.com`.
+  A line that is not a valid regex stops the scan with exit 2 and names the line number.
+- A line starting with `!` is an exception: `!<repo folder name>/<path>` mutes **only blocklist matches** in that
+  one file of that one repo (for example `!my-repo/LICENSE` for a license that must carry your name).
+  E-mails, paths and tokens are still reported there.
+
+**4. What to add.** Examples (all made up, replace them with your own values):
+
+```text
+# full name, also without the space
+Jane Example
+Jane\s*Example
+# personal and work e-mail (e-mails are found anyway; listing them helps for exact matches)
+jane\.example@mail\.example
+# company and customer names
+Example Corp
+Acme Client Ltd\.
+# internal server and domain names
+build01\.corp\.example
+intranet\.example\.internal
+# phone number with or without spaces/dashes
+555[ -]?123[ -]?4567
+```
+
+**5. Found automatically (no need to list them).**
+
+- Your Windows user name (`%USERNAME%`) and machine name (`%COMPUTERNAME%`). They are read at run time and never
+  written to a file. Names shorter than 3 characters are skipped to avoid false hits.
+- Any e-mail address, except `noreply` addresses, `git@...`, `example.com/org/net` and image names like `logo@2x.png`.
+- Home folder paths such as `C:\Users\<name>\...` or `/home/<name>/...`. Placeholders like `<name>`, `%USERNAME%`,
+  `Public` or `Default` are not reported.
+- Common secrets: GitHub, AWS, Stripe, Slack, Google, GitLab, npm and Hugging Face tokens, `sk-` keys,
+  private key blocks, passwords inside URLs, long values assigned to `api_key`/`secret`/`token`/`password`.
+
+**6. Test it without pushing.** Run the scanner on any repo. It reads only, it changes nothing:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.agent-push-sentry\push_scan.ps1" -Path C:\path\to\repo
+```
+
+This checks the tracked files and the commits that are not pushed yet. Exit codes: `0` clean, `1` findings
+(masked, for example `notes.txt:3: blocklist line 4 (Jan***)`), `2` error (a push would be denied).
+To check that a new entry works, put the word in a file of a test repo, `git add` it and run the command.
+
+**7. Never commit your blocklist.** It is the list of exactly the things you want to keep private. Keep it in
+`%USERPROFILE%\.agent-push-sentry\`. Do not copy it into a repo, a gist or an issue. This repo's `.gitignore`
+ignores any file named `blocklist.txt`, but other repos will not.
+
+## Uninstall
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File uninstall.ps1
+```
+
+- The global `core.hooksPath` goes back to its previous value, or is unset if there was none.
+- Only our entry is removed from `settings.json`. If nothing else changed, the original bytes are restored.
+- The installed files go to the Recycle Bin. Your `blocklist.txt` is kept; delete it yourself if you want.
+
+## How it compares
+
+Based on each project's README as read on 2026-12-16. Their features may have changed since then.
+
+| | agent-push-sentry | [git-customs](https://github.com/jackchuka/git-customs) | [push-guard](https://github.com/Dragon-Lady/push-guard) | [agent-guard](https://github.com/JeongJaeSoon/agent-guard) |
+|---|---|---|---|---|
+| Agent hook before `git push` | Yes (Claude Code) | No | No | Yes (Claude Code, Codex) |
+| What the agent hook scans | Every commit not on a remote | n/a | n/a | Staged lines only |
+| Global install, chains existing hooks | Yes | Yes (also lefthook/husky) | No (per repo, by design) | Not documented |
+| Pre-push scan of the full push range | Yes | Yes (public remotes only) | Yes | No (pre-commit) |
+| User name / machine name, detected automatically | Yes | Not documented | Yes | Not documented |
+| Local home paths and e-mail | Yes | E-mail via optional LLM; paths not documented | Home paths not documented; e-mail by manual list | Not documented |
+| Secrets | Built-in rules + gitleaks if installed | gitleaks or LLM | Not checked | Yes |
+| Network / LLM | None | Optional LLM | Not checked | Optional provider for PII |
+| Windows | Only Windows | Windows binary | Not documented | Not documented |
+
+[GitHub push protection](https://docs.github.com/en/code-security/secret-scanning/introduction/about-push-protection)
+works on the server, so it cannot see your local user name or paths. Turn it on anyway: it is a good extra layer
+for secrets.
+
+## Known limitations
+
+These are the honest gaps of v1:
+
+- **Compressed binary files are not read.** Metadata inside `.docx`, `.xlsx`, PNG/JPEG (author name, file paths)
+  is not found. Planned for v1.1.
+- **You can still push on purpose.** In your own terminal, `git push --no-verify` or a repo-local
+  `core.hooksPath` skips the git hook. Layer 1 blocks these only when the agent runs them.
+- **The agent hook only reads the command text.** A git alias (`git p`), `wsl git push`, `Start-Process`, `eval`
+  or similar indirection is not recognised as a push. `gh repo create --push` is not seen by layer 1, but the
+  global pre-push hook still scans it (unless it is skipped as above).
+- **Pattern-based.** The rules catch common token formats and the values you list. A bare random secret with no
+  known prefix and no key-like name in front of it can get through. gitleaks helps here.
+- **gitleaks reads the repo's own `.gitleaks.toml`** if there is one, so a repo can allow-list its own findings.
+- **Windows only.** macOS/Linux are not supported yet.
+
+## Tests
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\run_tests.ps1
+```
+
+The tests use made-up data, temporary repos and a throwaway profile (temporary `USERPROFILE`, `HOME`,
+`GIT_CONFIG_GLOBAL`). Your real settings, global git config and Recycle Bin are not touched. gitleaks is simulated
+by a fake script. If the real gitleaks is installed, it is tested as well.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

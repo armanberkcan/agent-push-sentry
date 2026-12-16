@@ -12,6 +12,10 @@ function Run([string]$l = $list, [string]$y = $d, [switch]$Quick) { $ErrorAction
 function Put([string]$name, [string]$content) { [System.IO.File]::WriteAllText((Join-Path $d $name), $content) }
 
 $word = 'zebra' + 'quill'
+# gitleaks is optional: earlier cases run without it (deterministic); section 8 uses a fake one and, if installed, the real one
+$realGitleaks = Get-Command gitleaks -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$oldPath = $env:PATH
+$env:PATH = ($env:PATH -split ';' | Where-Object { $_ -and -not (Test-Path -Path (Join-Path $_ 'gitleaks.*')) }) -join ';'
 # Local name rules are read from env at run time: made-up values for the whole test (child processes inherit them)
 $oldUser, $oldHost, $oldHome = $env:USERNAME, $env:COMPUTERNAME, $env:USERPROFILE
 $env:USERNAME = 'usr' + 'fake7'; $env:COMPUTERNAME = 'HOST' + 'FAKE9'
@@ -20,6 +24,10 @@ G init -q -b main; G config user.name 'Test'; G config user.email ('1+test@users
 G config commit.gpgsign false
 
 try {
+    # 0) a blocklist.txt copied into this repo (root or subfolder) is kept out by .gitignore
+    $repoRoot = Split-Path (Split-Path $Script)
+    foreach ($b in 'blocklist.txt', 'src/blocklist.txt') { GitS -C $repoRoot check-ignore -q --no-index $b }
+
     # 1) missing blocklist: exit 2
     if ((Run (Join-Path $t 'none.txt'))[0] -ne 2) { throw 'missing blocklist did not exit 2' }
 
@@ -117,5 +125,39 @@ try {
     if ((Push3) -eq 0 -or (Test-Path $mark)) { throw 'pre-push: dirty push not denied before the local hook' }
     GitS -C $d3 commit -q --amend --allow-empty -m 'good'
     if ((Push3) -ne 0 -or -not (Test-Path $mark)) { throw 'pre-push: clean push denied or local hook not chained' }
-} finally { $env:USERNAME, $env:COMPUTERNAME, $env:USERPROFILE = $oldUser, $oldHost, $oldHome; Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue }
+
+    # 8) optional gitleaks over the same range: missing -> NOTE + CLEAN; clean/leak/error/timeout via a fake gitleaks.cmd
+    $d4 = Join-Path $t 'gl'; GitS init -q -b main $d4; GitS -C $d4 config user.name 'Test'; GitS -C $d4 config commit.gpgsign false
+    GitS -C $d4 config user.email ('1+test@users.' + 'noreply.github.com'); GitS -C $d4 commit -q --allow-empty -m 'clean'
+    $r = Run $list $d4 -Quick
+    if ($r[0] -ne 0 -or $r[1] -notmatch 'NOTE: gitleaks not found' -or $r[1] -notmatch 'CLEAN') { throw "gitleaks missing: $($r[1])" }
+    $fake = Join-Path $t 'fakebin'; New-Item -ItemType Directory $fake | Out-Null
+    $env:FAKE_GL_LOG = Join-Path $t 'gl-args.txt'
+    [IO.File]::WriteAllText((Join-Path $fake 'gitleaks.cmd'), "@echo off`r`necho %*>>`"%FAKE_GL_LOG%`"`r`nif `"%FAKE_GL%`"==`"leak`" exit /b 3`r`nif `"%FAKE_GL%`"==`"error`" exit /b 7`r`nif `"%FAKE_GL%`"==`"hang`" ping -n 60 127.0.0.1 >nul`r`nexit /b 0`r`n")
+    $env:PATH = "$fake;$env:PATH"
+    $env:FAKE_GL = 'ok'; $r = Run $list $d4 -Quick
+    if ($r[0] -ne 0 -or $r[1] -match 'NOTE' -or $r[1] -notmatch 'CLEAN') { throw "gitleaks clean: $($r[1])" }
+    $a = Get-Content -Raw $env:FAKE_GL_LOG
+    if ($a -notmatch [regex]::Escape('git --log-opts="--root --text --no-ext-diff --no-textconv --no-show-signature HEAD --branches --tags --not --remotes" --redact')) { throw "gitleaks args: $a" }
+    $env:FAKE_GL = 'leak'; $r = Run $list $d4 -Quick
+    if ($r[0] -ne 1 -or $r[1] -notmatch 'gitleaks: leaks found') { throw "gitleaks leak: $($r[1])" }
+    $env:FAKE_GL = 'error'; $r = Run $list $d4 -Quick
+    if ($r[0] -ne 2 -or $r[1] -notmatch 'gitleaks failed \(code 7\)') { throw "gitleaks error: $($r[1])" }
+    $env:FAKE_GL = 'hang'; $sw = [Diagnostics.Stopwatch]::StartNew()
+    $ErrorActionPreference = 'Continue'; $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $Script -Path $d4 -List $list -Quick -GitleaksTimeout 1 2>&1 | Out-String; $rc = $LASTEXITCODE; $ErrorActionPreference = 'Stop'
+    if ($rc -ne 2 -or $o -notmatch 'gitleaks timed out' -or $sw.Elapsed.TotalSeconds -gt 30) { throw "gitleaks timeout ($([int]$sw.Elapsed.TotalSeconds) s): $o" }
+    $env:PATH = $env:PATH.Substring($fake.Length + 1)
+    if ($realGitleaks) {
+        # real gitleaks: accepts the arguments (clean -> 0) and finds a secret the built-in rules do not know
+        $env:PATH = "$(Split-Path $realGitleaks.Source);$env:PATH"
+        $r = Run $list $d4 -Quick; if ($r[0] -ne 0 -or $r[1] -match 'NOTE') { throw "real gitleaks clean: $($r[1])" }
+        [IO.File]::WriteAllText((Join-Path $d4 'age.txt'), 'AGE-SECRET-' + 'KEY-1' + ('QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L' * 2).Substring(0, 58) + "`n")
+        GitS -C $d4 add -A; GitS -C $d4 commit -q -m 'age'
+        $r = Run $list $d4 -Quick; if ($r[0] -ne 1 -or $r[1] -notmatch 'gitleaks: leaks found' -or $r[1] -match 'age\.txt') { throw "real gitleaks leak: $($r[1])" }
+        # -PrePush: shas + --remotes=<remote> reach gitleaks too
+        $sha = (git -C $d4 rev-parse HEAD).Trim()
+        $ErrorActionPreference = 'Continue'; $o = "refs/heads/main $sha refs/heads/main $('0' * 40)" | & powershell -NoProfile -ExecutionPolicy Bypass -File $Script -Path $d4 -List $list -PrePush origin 2>&1 | Out-String; $rc = $LASTEXITCODE; $ErrorActionPreference = 'Stop'
+        if ($rc -ne 1 -or $o -notmatch 'gitleaks: leaks found') { throw "real gitleaks pre-push: $o" }
+    } else { Write-Output 'SKIP: real gitleaks not installed' }
+} finally { $env:PATH = $oldPath; $env:USERNAME, $env:COMPUTERNAME, $env:USERPROFILE = $oldUser, $oldHost, $oldHome; Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Output 'OK: push_scan tests passed'
