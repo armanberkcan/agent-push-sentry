@@ -6,7 +6,8 @@ cwd from the hook input. Scanner exit: 0 allow; 1 deny (masked findings); 2/time
 Ambiguous repo context is unknown too: GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR anywhere in the command, popd/Pop-Location.
 The push target (`git push <remote>`/--repo) goes to the scanner as -Remote, so only commits already on THAT remote are skipped.
 No escape hatch (no env var or flag to skip, on purpose). The real gate is the global git pre-push hook
-(src/git-hooks/pre-push); this hook is an extra layer against hook bypasses such as `--no-verify` or a repo-local core.hooksPath.
+(src/git-hooks/pre-push); this hook is an extra layer against hook bypasses: `--no-verify`, or core.hooksPath changed in the
+same command (-c, --config-env, git config, GIT_CONFIG* variables). A change made in an earlier, separate command is not seen.
 The hook never runs git itself; the scanner calls git with hardened -c options.
 shortcut: a .gitconfig alias (git p), Start-Process or wsl push is not detected; add those callers if needed.
 """
@@ -32,6 +33,8 @@ GIT_ENV = re.compile(r"(?i)\bGIT_(DIR|WORK_TREE|COMMON_DIR)\b")  # set inline, e
 UNKNOWN = object()
 NOPATH = (UNKNOWN, None)
 NOVERIFY = "NOVERIFY"
+HOOKSPATH = "HOOKSPATH"  # the command changes git config (hooksPath) for a push in the same command
+GIT_CFG_ENV = re.compile(r"(?i)\bGIT_CONFIG\w*")  # GIT_CONFIG_COUNT/KEY_n/PARAMETERS/GLOBAL...: can set core.hooksPath
 
 
 def resolve(cwd, p):
@@ -76,20 +79,41 @@ def pushes(command, ps, cwd, depth=0):
     found = [y for x in inner for y in pushes(x, ps, cwd, depth + 1)]
     for _, t in commands:
         cwd, hits = command_push(t, ps, cwd, depth)
-        found += hits
+        found += hits + ([(HOOKSPATH, None)] if sets_config(t) else [])
     return found
 
 
-def command_push(t, ps, cwd, depth):
+def unwrap(t):
+    """Command words without leading wrappers (sudo, env ...) and VAR=value assignments."""
     wrapped = False
     while t and (t[0].lower() in WRAPPERS or re.match(r"^[A-Za-z_]\w*=", t[0]) or wrapped and (t[0].startswith("-") or "=" in t[0])):
         wrapped = True
         t = t[1:]
+    return t
+
+
+def head_of(w):
+    if unescaped(w) in ("git", "git.exe"):
+        return "git"  # g\it, g^it: lex does not resolve unquoted \ and ^ escapes
+    return os.path.basename(w.replace("\\", "/")).lower().removesuffix(".exe")
+
+
+def sets_config(t):
+    """True if the command sets a GIT_CONFIG* variable or runs `git config ... core.hooksPath` (git keys ignore case).
+    Inside a git command only its leading assignments count, so a commit message naming these is not a match."""
+    rest = unwrap(t)
+    if not rest or head_of(rest[0]) != "git":
+        return any(GIT_CFG_ENV.search(a) for a in t)  # export/set/$env:/Set-Item...; fail-closed on any mention
+    args = [unescaped(a) for a in rest[1:]]
+    return any(GIT_CFG_ENV.search(a) for a in t[:len(t) - len(rest)]) or (
+        "config" in args and any(a.startswith("core.hookspath") for a in args))
+
+
+def command_push(t, ps, cwd, depth):
+    t = unwrap(t)
     if not t:
         return cwd, []
-    head = os.path.basename(t[0].replace("\\", "/")).lower().removesuffix(".exe")
-    if unescaped(t[0]) in ("git", "git.exe"):
-        head = "git"  # g\it, g^it: lex does not resolve unquoted \ and ^ escapes
+    head = head_of(t[0])
     arg = t[1:]
     low = [a.lower() for a in arg]
     inner = None  # (text, ps) of a wrapped command
@@ -133,7 +157,8 @@ def command_push(t, ps, cwd, depth):
                 path = resolve(path, arg[k + 1])
             elif low[k] == "-c" and k + 1 < len(arg) and re.match(r"(?i)alias\.[^=]*=.*\bpush\b", arg[k + 1]):
                 alias = True
-            elif low[k] == "-c" and k + 1 < len(arg) and unescaped(arg[k + 1]).startswith("core.hookspath"):
+            elif low[k] in ("-c", "--config-env") and k + 1 < len(arg) and unescaped(arg[k + 1]).startswith("core.hookspath") \
+                    or unescaped(a).startswith("--config-env=core.hookspath"):
                 bypass = True  # replaces the global pre-push hook, same bypass as --no-verify
             elif re.match(r"--(git-dir|work-tree)", low[k]):
                 path = UNKNOWN  # repo is elsewhere: cannot be passed to the scanner safely
@@ -187,8 +212,11 @@ def check(data):
         hits = pushes(command, data.get("tool_name") == "PowerShell", cwd)
     except Exception as e:  # command mentions push and could not be parsed: fail-closed
         return 2, f"git push check parse error ({type(e).__name__}); denied."
-    if any(path == NOVERIFY for path, _ in hits):  # before repo/env resolution: split variables cannot redirect it
-        return 2, "git push with --no-verify or -c core.hooksPath skips the pre-push scan; denied. Push without it."
+    marks = {path for path, _ in hits if isinstance(path, str)}
+    hits = [h for h in hits if h[0] != HOOKSPATH]
+    if NOVERIFY in marks or HOOKSPATH in marks and hits:  # before repo/env resolution: split variables cannot redirect it
+        return 2, ("git push with --no-verify, a core.hooksPath change (-c, --config-env, git config) or GIT_CONFIG* "
+                   "variables skips the pre-push scan; denied. Push without it, as a separate command.")
     if hits and GIT_ENV.search(command):
         return 2, "git push with GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR in the command: the repo being pushed is unclear; denied. Use a plain `git -C <path> push`."
     deadline = time.monotonic() + BUDGET  # total budget: several pushes must not exceed the hook timeout and fail open

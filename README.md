@@ -11,7 +11,7 @@ Windows only. No network access: nothing is sent anywhere.
 
 | Layer | What it does |
 |---|---|
-| 1. Claude Code hook (`src/claude_hook.py`) | A `PreToolUse` hook for the Bash and PowerShell tools. Any `git push` the agent runs (also inside `&&` chains, `bash -c`, `cmd /c`, `powershell -Command`) is scanned first. It also covers `git push --no-verify` and a repo-local `core.hooksPath`, which skip git hooks. Errors, timeouts and an unclear repo (a `GIT_DIR`/`GIT_WORK_TREE` setting, `popd`) deny the push (fail-closed). |
+| 1. Claude Code hook (`src/claude_hook.py`) | A `PreToolUse` hook for the Bash and PowerShell tools. Any `git push` the agent runs (also inside `&&` chains, `bash -c`, `cmd /c`, `powershell -Command`) is scanned first. It also denies `git push --no-verify` and a push next to a `core.hooksPath` change in the same command (`-c`, `--config-env`, `git config`, `GIT_CONFIG*` variables), which skip git hooks. Errors, timeouts and an unclear repo (a `GIT_DIR`/`GIT_WORK_TREE` setting, `popd`) deny the push (fail-closed). |
 | 2. Global git hooks (`src/git-hooks/`) | Install sets the global `core.hooksPath`. `pre-push` scans the exact range git is about to send: every commit not yet on the remote, annotated tag messages included. Then it calls your previous global hook and the repo's own `.git/hooks/<name>` with the same arguments and stdin, so existing hooks keep working. |
 | 3. Scanner (`src/push_scan.ps1`) | Scans commit diffs, commit messages, author/committer lines, file names and tag messages. Findings are masked (first 3 characters). Settings in the repo that can run code (fsmonitor, textconv, external diff, signature programs, replace refs) are turned off while it runs. |
 
@@ -170,6 +170,11 @@ These are the honest gaps of v1:
 - **`cd -` and `pushd` are not tracked.** The agent hook treats them as the home folder, so a later `git push` may be
   scanned in the wrong repo (the global pre-push hook still scans the real one).
 - **Windows only.** macOS/Linux are not supported yet.
+
+## Changes
+
+- **v1.0.1:** the agent hook also denies a push when the same command changes `core.hooksPath` through
+  `--config-env`, `git config` or `GIT_CONFIG*` variables (before, only `-c` was caught).
 
 ## Tests
 

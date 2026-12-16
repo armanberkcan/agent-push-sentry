@@ -124,6 +124,23 @@ class Decide(unittest.TestCase):
         self.assertEqual(self.decide("git push -n origin", CLEAN_S), (0, ""))  # -n is --dry-run, not --no-verify
         self.assertEqual(self.decide("git commit --no-verify -m x && git push", CLEAN_S), (0, ""))
 
+    def test_hookspath_change_with_push_denied(self):
+        # every way to set core.hooksPath (keys ignore case) next to a push skips the git hook: deny like -c
+        for k, ps in (("git --config-env=core.hooksPath=V push", False), ("git --config-env CORE.HOOKSPATH=V push", False),
+                      ("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x git push", False),
+                      ("export GIT_CONFIG_PARAMETERS=\"'core.hooksPath=/x'\" && git push", False),
+                      ("$env:GIT_CONFIG_COUNT=1; $env:GIT_CONFIG_KEY_0='core.hookspath'; git push", True),
+                      ("env GIT_CONFIG_GLOBAL=/dev/null git push", False), ("git config core.hooksPath /x && git push", False),
+                      ("git config --local core.HooksPath /x; git push", False), ("git config --global core.hookspath x && git push", False),
+                      ("git -C sub config --worktree core.hooksPath x && git -C sub push", False),
+                      ("bash -c 'git config core.hooksPath x' && git push", False)):
+            code, m = self.decide(k, CLEAN_S, ps=ps)
+            self.assertTrue(code == 2 and "core.hooksPath" in m, (k, m))
+        for k in ("git config core.hooksPath /x", "GIT_CONFIG_COUNT=1 git log",  # no push: not this hook's job
+                  'git commit -m "fix GIT_CONFIG_COUNT and git config core.hooksPath, --config-env" && git push',
+                  "git config user.name x && git push"):
+            self.assertEqual(self.decide(k, CLEAN_S), (0, ""), k)
+
     def test_timeout_and_budget(self):
         old = ph.BUDGET
         try:
