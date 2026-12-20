@@ -161,7 +161,12 @@ function Scan-Blobs($list) {
     $si = New-Object System.Diagnostics.ProcessStartInfo (Get-Command git -CommandType Application | Select-Object -First 1).Source
     $si.Arguments = ($gs -join ' ') + " -C `"$root`" cat-file --batch"
     $si.UseShellExecute = $false; $si.RedirectStandardInput = $true; $si.RedirectStandardOutput = $true
-    $p = [System.Diagnostics.Process]::Start($si); $out = $p.StandardOutput.BaseStream
+    # .NET Framework builds the stdin writer from Console.InputEncoding with AutoFlush on: on a UTF-8 (65001) console it sends a BOM
+    # before the first sha and git answers "missing". Same code page without BOM, restored after the start.
+    $ie = [Console]::InputEncoding
+    if ($ie.CodePage -eq 65001 -and $ie.GetPreamble().Length) { [Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false }
+    try { $p = [System.Diagnostics.Process]::Start($si) } finally { if ([Console]::InputEncoding -ne $ie) { [Console]::InputEncoding = $ie } }
+    $out = $p.StandardOutput.BaseStream
     try {
         foreach ($x in $list) {
             $h, $file, $sha = $x

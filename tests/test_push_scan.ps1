@@ -59,6 +59,10 @@ try {
     Put 'clean.md' ("Path: C:\Users\<name>\Desktop`nAuthor: noreply" + '@anthropic.com' + "`nremote git" + '@github.com:x/y.git' + "`npassword = change-me")
     G add -A; G commit -q -m 'first'
     $r = Run; if ($r[0] -ne 0 -or $r[1] -notmatch 'CLEAN') { throw "clean repo: $($r[1])" }
+    # same on a UTF-8 (65001) console, as on GitHub's Windows runner: the cat-file stdin must not start with a BOM
+    $ie = [Console]::InputEncoding
+    try { [Console]::InputEncoding = [System.Text.Encoding]::UTF8; $r = Run } finally { [Console]::InputEncoding = $ie }
+    if ($r[0] -ne 0 -or $r[1] -notmatch 'CLEAN') { throw "clean repo, UTF-8 console: $($r[1])" }
 
     # 3) dirty tracked file: every pattern found, value masked, exit 1
     $dirty = [ordered]@{
