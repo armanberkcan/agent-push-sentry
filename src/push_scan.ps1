@@ -1,7 +1,7 @@
 # Pre-push scan for personal data and secrets: tracked files + unpushed commits (diff, message, author/committer).
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File push_scan.ps1 [-Path <repo>] [-List <blocklist.txt>] [-Quick [-Remote <target>]] [-PrePush <remote>]
 # -Quick (Claude Code PreToolUse hook): tracked files are skipped; branch/tag/HEAD commits not yet on the target remote are scanned.
-#   Target: -Remote (the push command's remote), else git's default push remote. Not a configured remote (URL/path) -> nothing excluded.
+#   Target: -Remote (the push command's remote), else git's default push remote. A URL/path equal to a configured remote's url/pushurl counts as that remote; any other URL/path -> nothing excluded.
 # -PrePush <remote> (git pre-push hook): range comes from the '<local ref> <local sha> <remote ref> <remote sha>' lines on stdin:
 #   pushed shas, minus the remote shas and everything already on <remote> (one git log); annotated tag messages are scanned too.
 # Blocklist (one word/regex per line, # comment) lives outside the repo; template: blocklist.example.txt
@@ -187,6 +187,18 @@ function Scan-Blobs($list) {
     } finally { $p.StandardInput.Close(); if (-not $p.WaitForExit(5000)) { $p.Kill() } }
 }
 
+# Push target given as a URL/path that is exactly a configured remote's url/pushurl -> that remote's name: its tracking refs came
+# from the same place. Anything else stays as given (matches no tracking ref, so nothing is excluded = full history).
+# shortcut: exact string match only (no insteadOf rewrite, no trailing .git or / normalising); add it if such pushes get denied.
+function Remote-Name([string]$t) {
+    if (-not $t -or (G config --get "remote.$t.url" 2>$null)) { return $t }
+    foreach ($l in @(G config --get-regexp '^remote\..+\.(push)?url$' 2>$null)) {
+        $k, $v = $l -split ' ', 2  # key has no space, the value may
+        if ($v -ceq $t -and $k -match '^remote\.([^*?\[\\]+)\.(push)?url$') { return $Matches[1] }
+    }
+    $t
+}
+
 # 2) Unpushed commits: -PrePush uses the refs git gives; otherwise @{u}..HEAD if an upstream exists, else HEAD --not --remotes
 $range = @()
 if ($PSBoundParameters.ContainsKey('PrePush')) {
@@ -202,7 +214,7 @@ if ($PSBoundParameters.ContainsKey('PrePush')) {
         if ((G cat-file -t $p[1]) -eq 'tag') { Scan "tag $($p[0])" ((G cat-file tag $p[1]) -join "`n") }  # tagger + message
     }
     # new branch/tag: every commit not on <remote>; after --not a ^ flips back, so the minus list comes first
-    if ($plus) { $range = @($plus + $minus + @('--not', "--remotes=$PrePush")) }
+    if ($plus) { $range = @($plus + $minus + @('--not', "--remotes=$(Remote-Name $PrePush)")) }
 } else {
   & git @gs -C $root rev-parse --verify -q HEAD 2>$null | Out-Null
   if ($LASTEXITCODE -eq 0) {
@@ -215,6 +227,7 @@ if ($PSBoundParameters.ContainsKey('PrePush')) {
             $t = @("branch.$b.pushRemote", 'remote.pushDefault', "branch.$b.remote") | ForEach-Object { G config --get $_ 2>$null } | Select-Object -First 1
             if (-not $t) { $t = 'origin' }
         }
+        $t = Remote-Name $t
         # only a configured remote without glob characters is excluded; anything else excludes nothing (scans more)
         $notTarget = if ($t -and $t -notmatch '[*?\[\\]' -and (G config --get "remote.$t.url" 2>$null)) { @('--not', "--remotes=$t") } else { @() }
     }

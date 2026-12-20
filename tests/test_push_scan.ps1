@@ -99,10 +99,20 @@ try {
     # 4b2) -Quick excludes only the target remote: a commit already on another remote is still scanned
     $priv = Join-Path $t 'priv.git'; GitS init -q --bare $priv; G remote add priv $priv
     G commit -q --allow-empty -m "priv $word"; G push -q priv HEAD:main
-    foreach ($x in '', 'origin', $priv) {
+    $nowhere = Join-Path $t 'nowhere.git'  # URL/path of no configured remote: no tracking refs, full history
+    foreach ($x in '', 'origin', $nowhere) {
         $r = Run -Quick -Remote $x; if ($r[0] -ne 1 -or $r[1] -notmatch '\(message\): blocklist') { throw "quick target '$x': commit on another remote skipped: $($r[1])" }
     }
-    $r = Run -Quick -Remote priv; if ($r[0] -ne 0) { throw "quick target priv: commit already there was scanned: $($r[1])" }
+    # the remote's own URL/path counts as that remote: history already there is not scanned again
+    foreach ($x in 'priv', $priv) {
+        $r = Run -Quick -Remote $x; if ($r[0] -ne 0) { throw "quick target '$x': commit already there was scanned: $($r[1])" }
+    }
+    # -PrePush (git gives the URL as <remote> when the push target is not a remote name), new branch: same rule
+    $sha = (& git -C $d rev-parse HEAD)
+    foreach ($x in @(@('priv', 0), @($priv, 0), @('origin', 1), @($nowhere, 1))) {
+        $rc, $o = Scan @('-Path', $d, '-List', $list, '-PrePush', $x[0]) "refs/heads/new $sha refs/heads/new $('0' * 40)"
+        if ($rc -ne $x[1]) { throw "pre-push target '$($x[0])': expected $($x[1]), got $rc ($o)" }
+    }
     G reset -q --hard HEAD~1; G remote remove priv
 
     # 4c) a message line equal to the old fixed end marker must not hide the rest of the message

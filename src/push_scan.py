@@ -289,6 +289,17 @@ class Scanner:
             except subprocess.TimeoutExpired:
                 p.kill()
 
+    def remote_name(self, t):
+        """URL/path equal to a configured remote's url/pushurl -> that remote (same as Remote-Name in push_scan.ps1)."""
+        if not t or self.g1("config", "--get", f"remote.{t}.url", quiet=True):
+            return t
+        for line in self.g("config", "--get-regexp", r"^remote\..+\.(push)?url$", quiet=True)[1]:
+            k, _, v = line.partition(" ")  # key has no space, the value may
+            m = re.fullmatch(r"remote\.([^*?\[\\]+)\.(push)?url", k)  # glob characters would widen --remotes=
+            if v == t and m:
+                return m.group(1)
+        return t
+
     # 2) unpushed commits: --pre-push uses the refs git gives; otherwise @{u}..HEAD if an upstream exists, else HEAD --not --remotes
     def commit_range(self):
         a = self.a
@@ -311,7 +322,7 @@ class Scanner:
                 if self.g1("cat-file", "-t", p[1]) == "tag":
                     self.scan(f"tag {p[0]}", "\n".join(self.g("cat-file", "tag", p[1])[1]))  # tagger + message
             # new branch/tag: every commit not on <remote>; after --not a ^ flips back, so the minus list comes first
-            return plus + minus + ["--not", f"--remotes={a.pre_push}"] if plus else []
+            return plus + minus + ["--not", f"--remotes={self.remote_name(a.pre_push)}"] if plus else []
         if self.g("rev-parse", "--verify", "-q", "HEAD", quiet=True)[0] != 0:
             return []
         if a.quick:
@@ -320,6 +331,7 @@ class Scanner:
                 b = self.g1("symbolic-ref", "--short", "-q", "HEAD", quiet=True)
                 t = next((v for v in (self.g1("config", "--get", k, quiet=True) for k in
                                       (f"branch.{b}.pushRemote", "remote.pushDefault", f"branch.{b}.remote")) if v), "") or "origin"
+            t = self.remote_name(t)
             # only a configured remote without glob characters is excluded; anything else excludes nothing (scans more)
             ok = t and not re.search(r"[*?\[\\]", t) and self.g1("config", "--get", f"remote.{t}.url", quiet=True)
             return ["HEAD", "--branches", "--tags"] + (["--not", f"--remotes={t}"] if ok else [])
