@@ -54,7 +54,7 @@ def resolve(cwd, p):
         return "UNC"
     if re.search(r"[$%`*?]", p) or p == "-":
         return UNKNOWN  # variable/wildcard/previous dir: cannot be resolved safely
-    m = re.match(r"^/([a-zA-Z])(/|$)", p)  # Git Bash /c/x
+    m = WINDOWS and re.match(r"^/([a-zA-Z])(/|$)", p)  # Git Bash /c/x (on Linux/macOS /c/x is a real path)
     if m:
         p = f"{m.group(1)}:/{p[3:]}"
     return os.path.normpath(os.path.join(cwd, p))

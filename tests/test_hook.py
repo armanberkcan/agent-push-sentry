@@ -14,6 +14,8 @@ import claude_hook as ph  # noqa: E402
 C = os.path.realpath(tempfile.mkdtemp())
 SUB = os.path.join(C, "sub")
 FAKES = tempfile.mkdtemp()
+if not ph.WINDOWS:  # Linux/macOS: the decision tests drive the PowerShell branch with pwsh (preinstalled on GitHub runners)
+    ph.WINDOWS, ph.POWERSHELL = True, shutil.which("pwsh") or "pwsh"
 
 
 def fake_scanner(body):
@@ -76,7 +78,15 @@ class Parse(unittest.TestCase):
                  "git -c alias.p=push p mirror": "mirror"}
         for k, v in cases.items():
             self.assertEqual(ph.pushes(k, False, C), [(C, v)], k)
-        self.assertEqual(ph.resolve("C:/x", "/c/Users/username"), os.path.normpath("c:/Users/username"))
+        if os.name == "nt":
+            self.assertEqual(ph.resolve("C:/x", "/c/Users/username"), os.path.normpath("c:/Users/username"))
+        else:  # /c/x is a real path off Windows
+            old = ph.WINDOWS
+            try:
+                ph.WINDOWS = False
+                self.assertEqual(ph.resolve("/x", "/c/Users/username"), "/c/Users/username")
+            finally:
+                ph.WINDOWS = old
 
 
 class Decide(unittest.TestCase):

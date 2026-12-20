@@ -1,0 +1,30 @@
+# Every test on Linux, macOS and Windows. Only actions/checkout (pinned by commit SHA); nothing else is downloaded:
+# the runners' own git, python3, sh and pwsh (Linux/macOS decision tests) / Windows PowerShell and py are used.
+name: tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tests (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: |
+          python3 --version
+          python3 -I tests/test_hook.py
+          sh tests/test_install.sh
+      - name: Tests (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\run_tests.ps1; exit $LASTEXITCODE

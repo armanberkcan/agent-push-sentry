@@ -5,7 +5,7 @@ Stops `git push` from publishing your **personal data** (Windows user name, mach
 `sk-` keys, private keys, passwords in URLs). It checks every commit you are about to push, whether you or an AI
 coding agent (Claude Code) runs the push.
 
-Windows only. No network access: nothing is sent anywhere.
+Windows, Linux and macOS. No network access: nothing is sent anywhere.
 
 ## Three layers
 
@@ -13,7 +13,7 @@ Windows only. No network access: nothing is sent anywhere.
 |---|---|
 | 1. Claude Code hook (`src/claude_hook.py`) | A `PreToolUse` hook for the Bash and PowerShell tools. Any `git push` the agent runs (also inside `&&` chains, `bash -c`, `cmd /c`, `powershell -Command`) is scanned first. It also denies `git push --no-verify` and a push next to a `core.hooksPath` change in the same command (`-c`, `--config-env`, `git config`, `GIT_CONFIG*` variables), which skip git hooks. Errors, timeouts and an unclear repo (a `GIT_DIR`/`GIT_WORK_TREE` setting, `popd`) deny the push (fail-closed). |
 | 2. Global git hooks (`src/git-hooks/`) | Install sets the global `core.hooksPath`. `pre-push` scans the exact range git is about to send: every commit not yet on the remote, annotated tag messages included. Then it calls your previous global hook and the repo's own `.git/hooks/<name>` with the same arguments and stdin, so existing hooks keep working. |
-| 3. Scanner (`src/push_scan.ps1`) | Scans commit diffs, commit messages, author/committer lines, file names and tag messages. Findings are masked (first 3 characters). Settings in the repo that can run code (fsmonitor, textconv, external diff, signature programs, replace refs) are turned off while it runs. |
+| 3. Scanner (`src/push_scan.ps1`; Linux/macOS: `src/push_scan.py`, same rules from `src/patterns.json`) | Scans commit diffs, commit messages, author/committer lines, file names and tag messages. Findings are masked (first 3 characters). Settings in the repo that can run code (fsmonitor, textconv, external diff, signature programs, replace refs) are turned off while it runs. |
 
 **gitleaks (optional, recommended).** If [gitleaks](https://github.com/gitleaks/gitleaks) is on your `PATH`, the
 same commit range is also scanned with gitleaks and its findings deny the push. If gitleaks fails or times out,
@@ -25,7 +25,9 @@ winget install --id Gitleaks.Gitleaks -e
 
 ## Requirements
 
-Windows PowerShell 5.1, Git for Windows, Python 3.9+ with the `py` launcher, Claude Code (only for layer 1).
+- Windows: Windows PowerShell 5.1, Git for Windows, Python 3.9+ with the `py` launcher.
+- Linux/macOS: `sh`, git, `python3` (3.9+) on your `PATH`; nothing else.
+- Claude Code (only for layer 1).
 
 ## Install
 
@@ -41,6 +43,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
 - `%USERPROFILE%\.claude\settings.json` is backed up (timestamped copy), then the hook entry is added once.
   If the file is not valid JSON, install stops with exit 2 and changes nothing.
 - If a prerequisite is missing, install stops with a clear message and changes nothing.
+
+### Linux / macOS
+
+```sh
+git clone <this repo>
+cd agent-push-sentry
+sh install.sh
+```
+
+The same three layers: files go to `~/.agent-push-sentry/` (readable by you only), the global `core.hooksPath` is
+pointed there (the previous value is saved and chained), and `~/.claude/settings.json` gets the hook entry (backup
+first, `onFailure: block`, added once). The hook entry runs the `python3` found at install time by its full path;
+if you remove that Python, agent pushes are denied until you run `install.sh` again. Running it twice is safe.
+The blocklist is created from the template but not opened: edit `~/.agent-push-sentry/blocklist.txt` yourself.
+Your user name (`USER`) and machine name (`hostname`) are checked automatically, as on Windows.
 
 Next: [configure your blocklist](#configure-your-blocklist).
 
@@ -129,6 +146,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File uninstall.ps1
 - Only our entry is removed from `settings.json`. If nothing else changed, the original bytes are restored.
 - The installed files go to the Recycle Bin. Your `blocklist.txt` is kept; delete it yourself if you want.
 
+Linux / macOS:
+
+```sh
+sh uninstall.sh
+```
+
+Same steps, but nothing is deleted: the installed files are moved to `~/.agent-push-sentry-removed-<time>-<id>/`
+(delete that folder yourself when you no longer need it). Your `blocklist.txt` stays in `~/.agent-push-sentry/`.
+
 ## How it compares
 
 Based on each project's README as read on 2026-12-16. Their features may have changed since then.
@@ -143,7 +169,7 @@ Based on each project's README as read on 2026-12-16. Their features may have ch
 | Local home paths and e-mail | Yes | E-mail via optional LLM; paths not documented | Home paths not documented; e-mail by manual list | Not documented |
 | Secrets | Built-in rules + gitleaks if installed | gitleaks or LLM | Not checked | Yes |
 | Network / LLM | None | Optional LLM | Not checked | Optional provider for PII |
-| Windows | Only Windows | Windows binary | Not documented | Not documented |
+| Windows / Linux / macOS | All three | Windows binary (others too) | Not documented | Not documented |
 
 [GitHub push protection](https://docs.github.com/en/code-security/secret-scanning/introduction/about-push-protection)
 works on the server, so it cannot see your local user name or paths. Turn it on anyway: it is a good extra layer
@@ -175,7 +201,11 @@ These are the honest gaps of v1:
   gitleaks finding there; the built-in rules still run.
 - **`cd -` and `pushd` are not tracked.** The agent hook treats them as the home folder, so a later `git push` may be
   scanned in the wrong repo (the global pre-push hook still scans the real one).
-- **Windows only.** macOS/Linux are not supported yet.
+- **Linux/macOS: blocklist lines are Python regexes.** There the scanner is `push_scan.py`, which reads each
+  blocklist line with Python's `re`. .NET-only syntax (for example `\p{L}`) is not valid there: the scan stops with
+  exit 2 and the push is denied until you fix the line. Plain words and simple regexes work the same on all systems.
+- **Linux/macOS install is new.** It is tested in CI (Ubuntu and macOS runners) with a throwaway `HOME`; the
+  Windows install has been used longer.
 
 ## Changes
 
@@ -187,6 +217,9 @@ These are the honest gaps of v1:
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\run_tests.ps1
 ```
+
+On Linux/macOS: `python3 -I tests/test_hook.py` and `sh tests/test_install.sh` (the decision tests in `test_hook.py`
+need `pwsh`, preinstalled on GitHub runners). CI runs all of them on Ubuntu, macOS and Windows.
 
 The tests use made-up data, temporary repos and a throwaway profile (temporary `USERPROFILE`, `HOME`,
 `GIT_CONFIG_GLOBAL`). Your real settings, global git config and Recycle Bin are not touched. gitleaks is simulated
