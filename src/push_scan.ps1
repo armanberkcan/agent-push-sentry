@@ -82,6 +82,109 @@ foreach ($d in $(if ($Quick -or $PSBoundParameters.ContainsKey('PrePush')) { @()
     for ($i = 0; $i -lt $lines.Length; $i++) { Scan "${d}:$($i + 1)" $lines[$i] $hit $d }
 }
 
+# 2b) Blobs added by the pushed commits that git log shows only as compressed bytes: their text is extracted and scanned here.
+#   ZIP (docx/xlsx/pptx/odt/zip...; found by content, not by extension): entry names + text entries, XML also with tags removed
+#   (Word splits one word over several tags). PNG: tEXt/zTXt/iTXt/eXIf chunks (author, XMP, paths).
+#   A broken, encrypted or oversized ZIP/PNG is a finding, not a silent pass: the push is blocked and the file is named.
+#   '!<repo>/<path>' in the blocklist accepts that file (its blocklist matches are muted too; secret rules still run).
+# shortcut: nested archives, JPEG/PDF and OLE files (.doc, password-protected Office) are not read; add a reader here if they matter.
+$MaxBlob = 50MB; $MaxEntry = 16MB; $MaxTotal = 64MB; $MaxEntries = 10000  # zip bomb limits: decompressed bytes are counted, headers are not trusted
+Add-Type -AssemblyName System.IO.Compression
+function Read-Exact($s, [long]$n) {
+    $b = New-Object byte[] $n; $o = 0
+    while ($o -lt $n) { $r = $s.Read($b, $o, $n - $o); if ($r -le 0) { Stop-Scan 'git cat-file ended early; scan incomplete' }; $o += $r }
+    , $b
+}
+function Read-Capped($s, [long]$cap) {
+    $ms = New-Object System.IO.MemoryStream; $buf = New-Object byte[] 65536
+    while (($r = $s.Read($buf, 0, $buf.Length)) -gt 0) { if ($ms.Length + $r -gt $cap) { throw 'size limit exceeded (possible zip bomb)' }; $ms.Write($buf, 0, $r) }
+    , $ms.ToArray()
+}
+function Inflate([byte[]]$d, [int]$at, [long]$cap) {  # zlib stream at $at: 2-byte header, then deflate
+    if ($at + 2 -gt $d.Length) { throw 'bad compressed PNG text' }
+    $z = New-Object System.IO.Compression.DeflateStream((New-Object System.IO.MemoryStream($d, ($at + 2), ($d.Length - $at - 2))), ([System.IO.Compression.CompressionMode]::Decompress))
+    try { , (Read-Capped $z $cap) } finally { $z.Dispose() }
+}
+function Scan-Extracted([string]$where, [string]$t, [string]$file) {
+    if ($t -match '^\s*<') { $t += "`n" + [System.Net.WebUtility]::HtmlDecode(($t -replace '<[^>]*>', '')) }
+    Scan $where $t $rules $file
+}
+function Read-Zip([byte[]]$b, [string]$where, [string]$file) {
+    $za = New-Object System.IO.Compression.ZipArchive((New-Object System.IO.MemoryStream(, $b)), ([System.IO.Compression.ZipArchiveMode]::Read))
+    try {
+        if ($za.Entries.Count -gt $MaxEntries) { throw "more than $MaxEntries entries" }
+        $left = $MaxTotal
+        foreach ($e in $za.Entries) {
+            Scan "$where!$($e.FullName) (entry name)" $e.FullName $rules $file
+            if ($e.FullName.EndsWith('/')) { continue }
+            $s = $e.Open(); try { $x = Read-Capped $s ([Math]::Min($MaxEntry, $left)) } finally { $s.Dispose() }
+            $left -= $x.Length
+            $t = (New-Object System.IO.StreamReader((New-Object System.IO.MemoryStream(, $x)), [System.Text.Encoding]::UTF8, $true)).ReadToEnd()
+            if (-not $t.Contains([char]0)) { Scan-Extracted "$where!$($e.FullName)" $t $file }  # NUL: binary entry (image...)
+        }
+    } finally { $za.Dispose() }
+}
+function Read-Png([byte[]]$b, [string]$where, [string]$file) {
+    $latin = [System.Text.Encoding]::GetEncoding(28591); $i = 8; $left = $MaxTotal
+    while ($true) {
+        if ($i + 12 -gt $b.Length) { throw 'truncated PNG (no IEND)' }
+        $len = ([long]$b[$i] -shl 24) -bor ([long]$b[$i + 1] -shl 16) -bor ([long]$b[$i + 2] -shl 8) -bor [long]$b[$i + 3]
+        $type = [System.Text.Encoding]::ASCII.GetString($b, $i + 4, 4); $p = $i + 8
+        if ($p + $len + 4 -gt $b.Length) { throw "truncated PNG chunk $type" }
+        if ($type -eq 'IEND') { return }
+        if ($type -in 'tEXt', 'zTXt', 'iTXt', 'eXIf') {
+            $d = New-Object byte[] $len; [Array]::Copy($b, $p, $d, 0, $len)
+            $k = [Array]::IndexOf($d, [byte]0)
+            $head = $d.Length; $body = ''
+            if ($type -eq 'zTXt') {
+                if ($k -lt 0) { throw 'bad zTXt chunk' }
+                $head = $k; $x = Inflate $d ($k + 2) $left; $left -= $x.Length; $body = $latin.GetString($x)
+            } elseif ($type -eq 'iTXt') {
+                if ($k -lt 0 -or $k + 3 -gt $d.Length) { throw 'bad iTXt chunk' }
+                $l = [Array]::IndexOf($d, [byte]0, $k + 3); $tk = if ($l -ge 0) { [Array]::IndexOf($d, [byte]0, $l + 1) } else { -1 }
+                if ($tk -lt 0) { throw 'bad iTXt chunk' }
+                $head = $tk + 1
+                if ($d[$k + 1] -eq 1) { $x = Inflate $d $head $left; $left -= $x.Length } else { $x = New-Object byte[] ($d.Length - $head); [Array]::Copy($d, $head, $x, 0, $x.Length) }
+                $body = [System.Text.Encoding]::UTF8.GetString($x)
+            }
+            # keyword/language (+ whole tEXt/eXIf data) as Latin-1 with NULs as spaces, then the decoded text
+            Scan-Extracted "$where ($type)" (($latin.GetString($d, 0, $head) -replace "`0", ' ') + "`n" + $body) $file
+        }
+        $i = $p + $len + 4
+    }
+}
+function Scan-Blobs($list) {
+    $ErrorActionPreference = 'Stop'  # a .NET error inside a reader must reach the catch below, never be skipped
+    # absolute git path: a bare 'git' in ProcessStartInfo would also be looked up in the current (repo) folder
+    $si = New-Object System.Diagnostics.ProcessStartInfo (Get-Command git -CommandType Application | Select-Object -First 1).Source
+    $si.Arguments = ($gs -join ' ') + " -C `"$root`" cat-file --batch"
+    $si.UseShellExecute = $false; $si.RedirectStandardInput = $true; $si.RedirectStandardOutput = $true
+    $p = [System.Diagnostics.Process]::Start($si); $out = $p.StandardOutput.BaseStream
+    try {
+        foreach ($x in $list) {
+            $h, $file, $sha = $x
+            $p.StandardInput.Write("$sha`n"); $p.StandardInput.Flush()  # one object at a time: cat-file flushes after each
+            $hdr = New-Object System.Collections.Generic.List[byte]
+            while (($c = $out.ReadByte()) -ne 10) { if ($c -lt 0) { Stop-Scan 'git cat-file ended early; scan incomplete' }; $hdr.Add($c) }
+            $f = [System.Text.Encoding]::ASCII.GetString($hdr.ToArray()) -split ' '
+            if ($f.Count -ne 3 -or $f[1] -ne 'blob') { Stop-Scan "could not read blob $sha; scan incomplete" }
+            $size = [long]$f[2]
+            $b = Read-Exact $out ([Math]::Min($size, $(if ($size -gt $MaxBlob) { 8 } else { $size })))
+            for ($rest = $size - $b.Length; $rest -gt 0; $rest -= $n) { $n = (Read-Exact $out ([Math]::Min($rest, 1MB))).Length }
+            [void](Read-Exact $out 1)  # LF after the content
+            $kind = if ($b.Length -ge 4 -and $b[0] -eq 0x50 -and $b[1] -eq 0x4B -and $b[2] -eq 3 -and $b[3] -eq 4) { 'ZIP' } elseif ($b.Length -ge 8 -and [BitConverter]::ToUInt64($b, 0) -eq 0x0A1A0A0D474E5089) { 'PNG' }
+            if (-not $kind) { continue }
+            $where = "commit ${h}:$file"
+            try {
+                if ($size -gt $MaxBlob) { throw "larger than $($MaxBlob / 1MB) MB" }
+                if ($kind -eq 'ZIP') { Read-Zip $b $where $file } else { Read-Png $b $where $file }
+            } catch {
+                if (-not $exempt.Contains($file)) { $findings.Add("${where}: unreadable $kind, not scanned ($($_.Exception.Message -replace '\s+', ' '))") }
+            }
+        }
+    } finally { $p.StandardInput.Close(); if (-not $p.WaitForExit(5000)) { $p.Kill() } }
+}
+
 # 2) Unpushed commits: -PrePush uses the refs git gives; otherwise @{u}..HEAD if an upstream exists, else HEAD --not --remotes
 $range = @()
 if ($PSBoundParameters.ContainsKey('PrePush')) {
@@ -122,14 +225,18 @@ if ($range) {
     $mk = '@@' + [guid]::NewGuid().ToString('N')
     $h = ''; $mode = ''; $file = ''; $no = 0
     $added = New-Object 'System.Collections.Generic.HashSet[string]'  # commits with added lines: gitleaks must scan at least these
-    # --text: -diff/binary files as text; --root: root commit; first-parent: merge resolution (evil merge) too
-    foreach ($s in (G log -p --text --root --diff-merges=first-parent --no-color --no-ext-diff --no-textconv --format="$mk C %h%n$mk A %an <%ae> / %cn <%ce>%n%B$mk E" @range)) {
-        if ($s.StartsWith("$mk C ")) { $h = $s.Substring($mk.Length + 3); $mode = 'message'; continue }
+    $blobs = New-Object System.Collections.Generic.List[object]; $seen = New-Object 'System.Collections.Generic.HashSet[string]'  # new blobs for section 2b
+    # --text: -diff/binary files as text; --root: root commit; first-parent: merge resolution (evil merge) too; --raw: blob ids
+    foreach ($s in (G log -p --raw --no-abbrev --text --root --diff-merges=first-parent --no-color --no-ext-diff --no-textconv --format="$mk C %h%n$mk A %an <%ae> / %cn <%ce>%n%B$mk E" @range)) {
+        if ($s.StartsWith("$mk C ")) { $h = $s.Substring($mk.Length + 3, 12); $mode = 'message'; continue }  # --no-abbrev (full blob ids) also lengthens %h
         if ($s.StartsWith("$mk A ")) { Scan "commit $h (author)" $s.Substring($mk.Length + 3); continue }
         if ($mode -eq 'message') { if ($s -eq "$mk E") { $mode = 'header' } else { Scan "commit $h (message)" $s }; continue }
         if ($s.StartsWith('diff --git ')) { $mode = 'header'; Scan "commit $h (file name)" $s.Substring(11); continue }  # empty/renamed files have no +++, the header is always there
         if ($mode -eq 'header') {
-            if ($s.StartsWith('+++ ')) { $file = $s.Substring(4).TrimEnd("`t") -replace '^b/', '' }  # git appends a tab to names with spaces
+            if ($s -match '^:\d{6} (\d{6}) \S+ ([0-9a-f]{40,64}) \S+\t(?:.*\t)?(.*)$') {  # raw line; rename/copy: last path is the new one
+                if ($Matches[1] -ne '000000' -and $Matches[1] -ne '160000' -and $seen.Add($Matches[2])) { $blobs.Add(@($h, $Matches[3], $Matches[2])) }
+            }
+            elseif ($s.StartsWith('+++ ')) { $file = $s.Substring(4).TrimEnd("`t") -replace '^b/', '' }  # git appends a tab to names with spaces
             elseif ($s -match '^@@ -\d+(,\d+)? \+(\d+)') { $no = [int]$Matches[2]; $mode = 'hunk' }
             continue
         }
@@ -139,6 +246,7 @@ if ($range) {
         elseif ($s.StartsWith(' ')) { $no++ }
     }
     if ($LASTEXITCODE -ne 0) { Stop-Scan "git log failed (code $LASTEXITCODE); scan incomplete" }  # must not end as a silent CLEAN
+    if ($blobs.Count) { Scan-Blobs $blobs }
 }
 
 # 3) Optional gitleaks over the same range. The Claude hook's own 50 s budget kills this whole script, so the total stays under it.

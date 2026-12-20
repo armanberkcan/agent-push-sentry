@@ -190,5 +190,53 @@ try {
         Push-Location $d4; try { $r = Run $list $d4 -Quick } finally { Pop-Location }
         if ($r[0] -ne 1 -or $r[1] -notmatch 'gitleaks: leaks found') { throw "repo content silenced gitleaks: $($r[1])" }
     } else { Write-Output 'SKIP: real gitleaks not installed' }
+
+    # 9) compressed binary blobs in pushed commits: docx (ZIP + XML) and PNG text chunks are read; broken/bomb files block the push
+    Add-Type -AssemblyName System.IO.Compression
+    $d5 = Join-Path $t 'bin'; GitS init -q -b main $d5; GitS -C $d5 config user.name 'Test'; GitS -C $d5 config commit.gpgsign false
+    GitS -C $d5 config user.email ('1+test@users.' + 'noreply.github.com'); GitS -C $d5 commit -q --allow-empty -m 'init'
+    function Zip([hashtable]$entries) {
+        $ms = New-Object IO.MemoryStream; $za = New-Object IO.Compression.ZipArchive($ms, [IO.Compression.ZipArchiveMode]::Create, $true)
+        foreach ($k in $entries.Keys) { $w = New-Object IO.BinaryWriter($za.CreateEntry($k).Open()); $v = $entries[$k]; if ($v -is [string]) { $v = [Text.Encoding]::UTF8.GetBytes($v) }; $w.Write([byte[]]$v); $w.Dispose() }
+        $za.Dispose(); , $ms.ToArray()
+    }
+    function Docx([string]$body, [string]$creator = 'Test') {
+        Zip @{ '[Content_Types].xml' = '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'
+            'word/document.xml' = "<?xml version=`"1.0`"?><w:document xmlns:w=`"http://schemas.openxmlformats.org/wordprocessingml/2006/main`"><w:body><w:p>$body</w:p></w:body></w:document>"
+            'docProps/core.xml' = "<?xml version=`"1.0`"?><cp:coreProperties><dc:creator>$creator</dc:creator></cp:coreProperties>" }
+    }
+    function Chunk([string]$type, [byte[]]$data) { $l = [BitConverter]::GetBytes([int]$data.Length); [Array]::Reverse($l); , ($l + [Text.Encoding]::ASCII.GetBytes($type) + $data + [byte[]](0, 0, 0, 0)) }  # CRC is not checked
+    function Zlib([byte[]]$x) { $ms = New-Object IO.MemoryStream; $z = New-Object IO.Compression.DeflateStream($ms, [IO.Compression.CompressionMode]::Compress); $z.Write($x, 0, $x.Length); $z.Dispose(); , ([byte[]](0x78, 0x9C) + $ms.ToArray()) }
+    function Png([byte[][]]$chunks) { $o = [byte[]](0x89, 0x50, 0x4E, 0x47, 13, 10, 0x1A, 10) + (Chunk 'IHDR' (New-Object byte[] 13)); foreach ($c in $chunks) { $o += $c }; , ([byte[]]($o + (Chunk 'IEND' (New-Object byte[] 0)))) }
+    $A = [Text.Encoding]::ASCII
+    function Bin5([string]$name, [byte[]]$b) { [IO.File]::WriteAllBytes((Join-Path $d5 $name), $b); GitS -C $d5 add -A; GitS -C $d5 commit -q -m "add $name" }
+    function Undo5 { GitS -C $d5 reset -q --hard HEAD~1 }
+    # clean docx + PNG: no false positive from OOXML namespaces/URLs
+    Bin5 'clean.docx' (Docx '<w:r><w:t>Hello world</w:t></w:r>'); Bin5 'clean.png' (Png @(, (Chunk 'tEXt' ($A.GetBytes("Software`0Paint")))))
+    $r = Run $list $d5 -Quick; if ($r[0] -ne 0 -or $r[1] -notmatch 'CLEAN') { throw "clean docx/png: $($r[1])" }
+    # fake AWS key split over two Word runs, blocklist word as the document author; .bin name: found by content, not extension
+    Bin5 'report.bin' (Docx ('<w:r><w:t>AK' + 'IA</w:t></w:r><w:r><w:t>FAKEKEY012345678</w:t></w:r>') $word)
+    $r = Run $list $d5 -Quick
+    if ($r[0] -ne 1 -or $r[1] -notmatch 'report\.bin!word/document\.xml: AWS key' -or $r[1] -notmatch 'report\.bin!docProps/core\.xml: blocklist' -or $r[1].Contains('FAKEKEY')) { throw "docx: $($r[1])" }
+    Undo5
+    # PNG: token in tEXt, email in zTXt, home path in compressed iTXt (XMP)
+    $png = Png @((Chunk 'tEXt' ($A.GetBytes("Comment`0") + $A.GetBytes('gh' + 'p_' + ('E5f6' * 9)))),
+        (Chunk 'zTXt' ($A.GetBytes("Author`0") + [byte[]](0) + (Zlib ($A.GetBytes('jane.doe' + '@fake-corp.example.co'))))),
+        (Chunk 'iTXt' ($A.GetBytes("XML:com.adobe.xmp`0") + [byte[]](1, 0, 0, 0) + (Zlib ([Text.Encoding]::UTF8.GetBytes('<x>C:' + '\Users\' + 'fakePerson\pic.png</x>'))))))
+    Bin5 'shot.png' $png; $r = Run $list $d5 -Quick
+    foreach ($e in 'shot\.png \(tEXt\): GitHub token', 'shot\.png \(zTXt\): email', 'shot\.png \(iTXt\): user home path') { if ($r[0] -ne 1 -or $r[1] -notmatch $e) { throw "png ($e): $($r[1])" } }
+    Undo5
+    # broken ZIP, truncated PNG, zip bomb (17 MB of zeros in one entry) -> unreadable finding; '!repo/path' accepts the broken one
+    Bin5 'broken.docx' ([byte[]](0x50, 0x4B, 3, 4) + $A.GetBytes('not really a zip'))
+    $r = Run $list $d5 -Quick; if ($r[0] -ne 1 -or $r[1] -notmatch 'broken\.docx: unreadable ZIP, not scanned') { throw "broken zip: $($r[1])" }
+    $list3 = Join-Path $t 'list3.txt'; Set-Content $list3 "$word`n!bin/broken.docx" -Encoding UTF8
+    $r = Run $list3 $d5 -Quick; if ($r[0] -ne 0) { throw "exempted broken zip: $($r[1])" }
+    Undo5
+    $p = Png @(, (Chunk 'tEXt' ($A.GetBytes("a`0b")))); Bin5 'cut.png' $p[0..30]
+    $r = Run $list $d5 -Quick; if ($r[0] -ne 1 -or $r[1] -notmatch 'cut\.png: unreadable PNG') { throw "truncated png: $($r[1])" }
+    Undo5
+    Bin5 'bomb.xlsx' (Zip @{ 'xl/sharedStrings.xml' = (New-Object byte[] (17MB)) })
+    $r = Run $list $d5 -Quick; if ($r[0] -ne 1 -or $r[1] -notmatch 'bomb\.xlsx: unreadable ZIP, not scanned \(size limit exceeded') { throw "zip bomb: $($r[1])" }
+    Undo5
 } finally { $env:PATH = $oldPath; $env:USERNAME, $env:COMPUTERNAME, $env:USERPROFILE = $oldUser, $oldHost, $oldHome; Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Output 'OK: push_scan tests passed'

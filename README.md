@@ -153,8 +153,11 @@ for secrets.
 
 These are the honest gaps of v1:
 
-- **Compressed binary files are not read.** Metadata inside `.docx`, `.xlsx`, PNG/JPEG (author name, file paths)
-  is not found. Planned for v1.1.
+- **Only ZIP-based files and PNG are read inside.** Pushed `.docx`/`.xlsx`/`.pptx`/`.odt`/`.zip` (any ZIP, found by
+  content) and PNG text chunks (`tEXt`/`zTXt`/`iTXt`/`eXIf`) are scanned. A broken, encrypted or too large one
+  (over 50 MB, or over 16 MB per entry / 64 MB in total unpacked) blocks the push; add `!<repo>/<path>` to the
+  blocklist to accept that file. Nested archives, JPEG/PDF metadata and old `.doc`/password-protected Office files
+  are not read. Files already tracked are not read in full-scan mode, only in pushed commits.
 - **You can still push on purpose.** In your own terminal, `git push --no-verify` or a repo-local
   `core.hooksPath` skips the git hook. Layer 1 denies a push with `--no-verify` or with a `core.hooksPath` change
   in the same command (`-c`, `--config-env`, `git config`, `GIT_CONFIG*`), and only when the agent runs it.
