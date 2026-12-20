@@ -4,7 +4,9 @@
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $realSettings = Join-Path $env:USERPROFILE '.claude\settings.json'
-$realGit = & git config --global --list --show-origin 2>$null | Out-String
+# no global config file (e.g. a CI runner): git exits 128 on stderr, which 'Stop' would turn into a failure; empty output is compared then
+function RealGitCfg { $ErrorActionPreference = 'Continue'; & git config --global --list --show-origin 2>$null | Out-String }
+$realGit = RealGitCfg
 function Hash([string]$p) { if (Test-Path -LiteralPath $p) { (Get-FileHash -LiteralPath $p).Hash } else { 'none' } }
 $realHash = Hash $realSettings
 $t = Join-Path $env:TEMP ("aps_inst_" + [guid]::NewGuid())
@@ -155,5 +157,5 @@ try {
     Remove-Item -Recurse -Force $t -ErrorAction SilentlyContinue
 }
 if ((Hash $realSettings) -ne $realHash) { throw 'REAL settings.json changed' }
-if ((& git config --global --list --show-origin 2>$null | Out-String) -ne $realGit) { throw 'REAL global git config changed' }
+if ((RealGitCfg) -ne $realGit) { throw 'REAL global git config changed' }
 Write-Output 'OK: install tests passed'
