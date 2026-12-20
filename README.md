@@ -1,5 +1,8 @@
 # agent-push-sentry
 
+[![License: MIT](https://img.shields.io/github/license/armanberkcan/agent-push-sentry)](LICENSE)
+[![tests](https://github.com/armanberkcan/agent-push-sentry/actions/workflows/tests.yml/badge.svg)](https://github.com/armanberkcan/agent-push-sentry/actions/workflows/tests.yml)
+
 Stops `git push` from publishing your **personal data** (Windows user name, machine name, e-mail, local
 `C:\Users\<you>` paths, your own blocklist words) and common **secrets** (GitHub/AWS/Stripe/Slack/Google tokens,
 `sk-` keys, private keys, passwords in URLs). It checks every commit you are about to push, whether you or an AI
