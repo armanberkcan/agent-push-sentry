@@ -130,6 +130,19 @@ PATH="$(upath "$t/oldpy"):$PATH" sh "$root/install.sh" > "$t/out" 2>&1; rc=$?
 [ $rc -eq 1 ] && grep -q 'Python 3.9 or newer is required' "$t/out" || die "old Python not reported: $rc"
 [ ! -e "$dest" ] && [ ! -e "$settings" ] && [ ! -s "$GIT_CONFIG_GLOBAL" ] || die 'old Python: something changed'
 
+# --- F) failure after settings.json was changed (state.json write fails): rolled back, settings.json as before ---
+mkdir "$t/failpy"; printf '#!/bin/sh\nfor a; do case "$a" in */state.json) exit 1 ;; esac; done\nexec "%s" "$@"\n' "$py" > "$t/failpy/python3"
+chmod +x "$t/failpy/python3"
+for f in f1 f2; do
+    profile $f
+    [ $f = f1 ] && printf '{\n  "model": "x"\n}\n' > "$settings"
+    op=$PATH; PATH="$(upath "$t/failpy"):$PATH"; inst; rc=$?; PATH=$op
+    [ $rc -eq 1 ] && grep -q 'rolled back' "$t/out" || die "$f: failed install not reported: $rc"
+    if [ $f = f1 ]; then [ "$(cat "$settings")" = "$(printf '{\n  "model": "x"\n}')" ] || die "$f: settings.json not restored"
+    else [ ! -e "$settings" ] || die "$f: settings.json created by the failed run not removed"; fi
+    [ ! -e "$dest" ] && ! hp > /dev/null || die "$f: folder or hooksPath left"
+done
+
 # --- real HOME untouched ---
 HOME=$real_home; unset GIT_CONFIG_NOSYSTEM; if [ -n "$had_gcg" ]; then GIT_CONFIG_GLOBAL=$old_gcg; else unset GIT_CONFIG_GLOBAL; fi
 [ "$(sig "$real_home")" = "$real_sig" ] || die 'REAL settings.json / ~/.agent-push-sentry / global git config changed'

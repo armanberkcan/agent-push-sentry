@@ -40,6 +40,7 @@ cur=$(git config --global --get core.hooksPath); cur_rc=$?
 cur_path=$(git config --global --type=path --get core.hooksPath)
 ours=; [ -n "$cur_path" ] && [ "${cur_path%/}" = "$hooks_dir" ] && ours=1
 new_dest=; [ -e "$dest" ] || new_dest=1
+r=
 
 do_install() {
     mkdir -p "$dest" || return 1
@@ -87,6 +88,11 @@ if ! do_install; then
     if [ -z "$ours" ]; then
         if [ "$cur_rc" -eq 0 ]; then git config --global core.hooksPath "$cur"; else git config --global --unset core.hooksPath; fi
     fi
+    # settings.json back as it was (before the folder goes: the helper lives there; a hook entry left pointing at a removed
+    # script blocks every Bash call because of onFailure block)
+    case "$r" in added|updated)
+        if [ -e "$backup" ]; then cp "$backup" "$settings"; else "$py" -I "$dest/claude_settings.py" remove "$settings" - > /dev/null; fi ;;
+    esac
     [ -n "$new_dest" ] && rm -rf "$dest"  # only a folder this run created
     fail 'install failed and was rolled back.'
 fi

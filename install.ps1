@@ -36,6 +36,7 @@ $cur = GitCfg --get core.hooksPath
 $curPath = (GitCfg --type=path --get core.hooksPath)[1]
 $ourHooks = $curPath -and ($curPath.Replace('\', '/').TrimEnd('/') -ieq $hooksDir)
 $newDest = -not (Test-Path -LiteralPath $dest)
+$r = $null
 try {
     New-Item -ItemType Directory -Force $dest | Out-Null
     Get-ChildItem -LiteralPath $src -Exclude '__pycache__' | Copy-Item -Destination $dest -Recurse -Force
@@ -69,6 +70,10 @@ try {
     # roll back what this run changed
     if (-not $ourHooks) {
         if ($cur[0] -eq 0) { $null = GitCfg core.hooksPath ([string]$cur[1]) } else { $null = GitCfg --unset core.hooksPath }
+    }
+    # settings.json back as it was (before the folder goes: the helper lives there; an entry left pointing at a removed script blocks every call)
+    if ($r -in 'added', 'updated') {
+        if (Test-Path -LiteralPath $backup) { Copy-Item -LiteralPath $backup $settings -Force -ErrorAction SilentlyContinue } else { $null = Py (Join-Path $dest 'claude_settings.py') remove $settings '-' }
     }
     if ($newDest) { Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction SilentlyContinue }
     Fail "install failed and was rolled back: $($_.Exception.Message)"

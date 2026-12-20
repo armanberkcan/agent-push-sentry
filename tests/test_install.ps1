@@ -135,6 +135,19 @@ try {
     $env:PATH = "$old;$env:PATH"; $r = Run 'install.ps1'; $env:PATH = $env:PATH.Substring($old.Length + 1)
     if ($r[0] -ne 1 -or $r[1] -notmatch 'Python 3\.9 or newer is required') { throw "old Python not reported: $($r[1])" }
     if ((Test-Path (Join-Path $h '.agent-push-sentry')) -or (Test-Path (Join-Path $h '.claude\settings.json')) -or [IO.File]::ReadAllText($env:GIT_CONFIG_GLOBAL) -ne '') { throw 'old prerequisite: something changed' }
+
+    # --- F) failure after settings.json was changed (state.json is made a folder right after 'add'): settings.json as before ---
+    $fp = Join-Path $t 'failpy'; New-Item -ItemType Directory -Force $fp | Out-Null
+    [IO.File]::WriteAllText((Join-Path $fp 'py.cmd'), "@`"$pyExe`" %2 %3 %4 %5 %6 %7 %8 %9`r`n@set rc=%errorlevel%`r`n@if `"%~4`"==`"add`" mkdir `"%USERPROFILE%\.agent-push-sentry\state.json`"`r`n@exit /b %rc%`r`n")
+    foreach ($f in 'f1', 'f2') {
+        $h = Profile $f; $sj = Join-Path $h '.claude\settings.json'
+        if ($f -eq 'f1') { [IO.File]::WriteAllText($sj, "{`n  `"model`": `"x`"`n}`n") }
+        $env:PATH = "$fp;$env:PATH"; $r = Run 'install.ps1'; $env:PATH = $env:PATH.Substring($fp.Length + 1)
+        if ($r[0] -ne 1 -or $r[1] -notmatch 'rolled back') { throw "${f}: failed install not reported: $($r[1])" }
+        if ($f -eq 'f1') { if ([IO.File]::ReadAllText($sj) -ne "{`n  `"model`": `"x`"`n}`n") { throw "${f}: settings.json not restored" } }
+        elseif (Test-Path $sj) { throw "${f}: settings.json created by the failed run not removed" }
+        if ((Test-Path (Join-Path $h '.agent-push-sentry')) -or (GitRc config --global --get core.hooksPath) -ne 1) { throw "${f}: folder or hooksPath left" }
+    }
 } finally {
     foreach ($k in $oldEnv.Keys) { Set-Item "env:$k" $oldEnv[$k] }
     if ($null -eq $oldEnv.GIT_CONFIG_GLOBAL) { Remove-Item env:GIT_CONFIG_GLOBAL -ErrorAction SilentlyContinue }

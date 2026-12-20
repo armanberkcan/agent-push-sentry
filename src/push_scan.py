@@ -35,7 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WINDOWS = os.name == "nt"
 MB = 1024 * 1024
 MAX_BLOB, MAX_ENTRY, MAX_TOTAL, MAX_ENTRIES = 50 * MB, 16 * MB, 64 * MB, 10000  # zip bomb limits, as in push_scan.ps1
-LINES = re.compile(r"\r\n|\r|\n")  # how PowerShell splits native command output
+LINES = re.compile(r"\r?\n")  # LF only: text after a lone CR stays on its diff line (push_scan.ps1 G-Lines does the same)
 
 
 def find_exe(name):

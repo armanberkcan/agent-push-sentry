@@ -1,7 +1,7 @@
 {
   "_about": "Built-in rules shared by push_scan.ps1 (.NET regex) and push_scan.py (Python re): use only syntax both engines read the same way. Order = report order.",
   "rules": [
-    { "name": "email", "re": "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}" },
+    { "name": "email", "re": "(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}" },
     { "name": "user home path", "note": "real name after Users/home; placeholders (<name>, %USERNAME%, Public...) excluded",
       "re": "(\\b[A-Za-z]:[\\\\/]{1,2}|(?<![\\w.:/~-])/([a-z]/)?)(Users|home)[\\\\/]{1,2}(?![<%$\\{*.]|(Public|Default|username|USERNAME|user|you|name|me)([\\\\/\\s\"'`]|$))[^\\\\/\\s\"'<>:*?|`]+" },
     { "name": "GitHub token", "re": "\\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})" },

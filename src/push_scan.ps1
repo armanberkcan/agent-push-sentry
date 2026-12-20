@@ -21,6 +21,17 @@ $gs = @('--no-replace-objects', '-c', 'core.fsmonitor=false', '-c', 'core.hooksP
 $root = & git @gs -C $Path rev-parse --show-toplevel 2>$null
 if ($LASTEXITCODE -ne 0 -or -not $root) { Stop-Scan "not a git repository: $Path" }
 function G { & git @gs -C $root @args }
+# Output lines split on LF only (like push_scan.py): PowerShell's own reading also splits on a lone CR, and the text after it
+# would lose its '+' prefix and go unscanned. Exit code in $gitCode. Absolute git path: no lookup in the current (repo) folder.
+function G-Lines {
+    $si = New-Object System.Diagnostics.ProcessStartInfo (Get-Command git -CommandType Application | Select-Object -First 1).Source
+    # Windows command-line quoting (CommandLineToArgvW rules)
+    $si.Arguments = (@($gs + @('-C', $root) + $args) | ForEach-Object { if ($_ -and $_ -notmatch '[\s"]') { $_ } else { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' } }) -join ' '
+    $si.UseShellExecute = $false; $si.RedirectStandardOutput = $true; $si.StandardOutputEncoding = New-Object System.Text.UTF8Encoding $false
+    $p = [System.Diagnostics.Process]::Start($si); $o = $p.StandardOutput.ReadToEnd(); $p.WaitForExit(); $script:gitCode = $p.ExitCode
+    $o = $o -replace '\r?\n\z', ''
+    if ($o) { $o -split '\r?\n' }
+}
 
 # Built-in rules live in patterns.json, shared with push_scan.py (Linux/macOS) so the two scanners cannot drift apart
 try {
@@ -218,7 +229,7 @@ if ($range) {
     $added = New-Object 'System.Collections.Generic.HashSet[string]'  # commits with added lines: gitleaks must scan at least these
     $blobs = New-Object System.Collections.Generic.List[object]; $seen = New-Object 'System.Collections.Generic.HashSet[string]'  # new blobs for section 2b
     # --text: -diff/binary files as text; --root: root commit; first-parent: merge resolution (evil merge) too; --raw: blob ids
-    foreach ($s in (G log -p --raw --no-abbrev --text --root --diff-merges=first-parent --no-color --no-ext-diff --no-textconv --format="$mk C %h%n$mk A %an <%ae> / %cn <%ce>%n%B$mk E" @range)) {
+    foreach ($s in (G-Lines log -p --raw --no-abbrev --text --root --diff-merges=first-parent --no-color --no-ext-diff --no-textconv --format="$mk C %h%n$mk A %an <%ae> / %cn <%ce>%n%B$mk E" @range)) {
         if ($s.StartsWith("$mk C ")) { $h = $s.Substring($mk.Length + 3, 12); $mode = 'message'; continue }  # --no-abbrev (full blob ids) also lengthens %h
         if ($s.StartsWith("$mk A ")) { Scan "commit $h (author)" $s.Substring($mk.Length + 3); continue }
         if ($mode -eq 'message') { if ($s -eq "$mk E") { $mode = 'header' } else { Scan "commit $h (message)" $s }; continue }
@@ -236,7 +247,7 @@ if ($range) {
         if ($s.StartsWith('+')) { [void]$added.Add($h); Scan "commit ${h}:${file}:$no" $s.Substring(1) $rules $file; $no++ }
         elseif ($s.StartsWith(' ')) { $no++ }
     }
-    if ($LASTEXITCODE -ne 0) { Stop-Scan "git log failed (code $LASTEXITCODE); scan incomplete" }  # must not end as a silent CLEAN
+    if ($gitCode -ne 0) { Stop-Scan "git log failed (code $gitCode); scan incomplete" }  # must not end as a silent CLEAN
     if ($blobs.Count) { Scan-Blobs $blobs }
 }
 

@@ -113,6 +113,20 @@ try {
     Put 'plus.txt' "a`n++ $word"; G add -A; G commit -q -m 'plus'
     $r = Run -Quick; if ($r[0] -ne 1 -or $r[1] -notmatch 'plus\.txt:2: blocklist') { throw "'++ ' line not scanned: $($r[1])" }
     G reset -q --hard HEAD~1
+    # 4d2) text after a lone CR on an added line is still scanned (git output is split on LF only)
+    Put 'cr.txt' ("a`nline1`r" + 'john.doe' + '@fake-corp.example.co' + "`n"); G add -A; G commit -q -m 'cr'
+    $r = Run -Quick; if ($r[0] -ne 1 -or $r[1] -notmatch 'cr\.txt:2: email') { throw "text after CR not scanned: $($r[1])" }
+    G reset -q --hard HEAD~1
+    # 4d3) email rule stays linear on a 40K-character line (no '@' / many short domain labels), in .NET and Python
+    $emailRe = [string](([IO.File]::ReadAllText((Join-Path (Split-Path $Script) 'patterns.json')) | ConvertFrom-Json).rules | Where-Object name -eq 'email').re
+    foreach ($s in ('a' * 40000), ('a@' + ('b.' * 20000))) {
+        $sw = [Diagnostics.Stopwatch]::StartNew(); [void][regex]::new($emailRe).Matches($s).Count
+        if ($sw.Elapsed.TotalSeconds -gt 1) { throw "email regex slow in .NET: $($sw.Elapsed.TotalSeconds) s" }
+    }
+    if ($Python) {  # single quotes in the -c code: PS 5.1 drops double quotes from native arguments
+        $o = & $pyExe -I -c 'import re, sys, time; r = re.compile(sys.argv[1]); t = time.time(); [r.findall(s) for s in (''a'' * 40000, ''a@'' + ''b.'' * 20000)]; print(round(time.time() - t, 2))' $emailRe
+        if ($LASTEXITCODE -or [double]$o -gt 1) { throw "email regex slow in Python: $o s" }
+    }
     # 4e) full mode: an upstream named like an option must not become a git log option (--output would swallow the log)
     $evil = '--output=pwn'
     G config "remote.$evil.url" $remote; G config "remote.$evil.fetch" "+refs/heads/*:refs/remotes/$evil/*"
