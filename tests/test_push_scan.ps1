@@ -1,6 +1,7 @@
-# push_scan.ps1 tests. Run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\test_push_scan.ps1 [-Script <push_scan.ps1>]
+# push_scan.ps1 tests. Run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\test_push_scan.ps1 [-Script <push_scan.ps1>] [-Python]
+# -Python: every case runs against push_scan.py (the Linux/macOS scanner) AND push_scan.ps1; exit code and output must match.
 # All values are made up and assembled from pieces (so this file does not flag itself when scanned).
-param([string]$Script = (Join-Path $PSScriptRoot '..\src\push_scan.ps1'))
+param([string]$Script = (Join-Path $PSScriptRoot '..\src\push_scan.ps1'), [switch]$Python)
 $ErrorActionPreference = 'Stop'
 $t = Join-Path $env:TEMP ("aps_test_" + [guid]::NewGuid())
 $d = Join-Path $t 'repo'; $remote = Join-Path $t 'remote.git'; $list = Join-Path $t 'list.txt'
@@ -8,7 +9,30 @@ New-Item -ItemType Directory $d | Out-Null
 # Under EAP=Stop, PS 5.1 turns git stderr warnings (LF/CRLF) from 2>&1 into errors; every git call goes through here with Continue
 function GitS { $ErrorActionPreference = 'Continue'; & git @args 2>&1 | Out-Null; if ($LASTEXITCODE) { throw "git $args" } }
 function G { GitS -C $d @args }
-function Run([string]$l = $list, [string]$y = $d, [switch]$Quick, [string]$Remote) { $ErrorActionPreference = 'Continue'; $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $Script -Path $y -List $l @(if ($Quick) { "-Quick" }) @(if ($Remote) { '-Remote', $Remote }) 2>&1 | Out-String; @($LASTEXITCODE, $o) }
+# Scan with PowerShell-style arguments; returns @(exit code, stdout+stderr). $In goes to stdin (pre-push lines).
+$equal = 0
+# the py launcher stops working once USERPROFILE is faked (section 7): resolve the interpreter once, up front
+$pyExe = if ($Python) { (& py -3 -I -c 'import sys; print(sys.executable)').Trim() }
+function Scan-As([bool]$py, [string[]]$a, [string]$In) {
+    $ErrorActionPreference = 'Continue'
+    if ($py) {
+        $map = @{ '-Path' = '--path='; '-List' = '--list='; '-Remote' = '--remote='; '-PrePush' = '--pre-push='; '-GitleaksTimeout' = '--gitleaks-timeout=' }
+        $pa = @(); for ($i = 0; $i -lt $a.Count; $i++) { if ($a[$i] -eq '-Quick') { $pa += '--quick' } else { $pa += $map[$a[$i]] + $a[$i + 1]; $i++ } }
+        $o = $In | & $pyExe -I (Join-Path (Split-Path $Script) 'push_scan.py') @pa 2>&1 | Out-String
+    } else { $o = $In | & powershell -NoProfile -ExecutionPolicy Bypass -File $Script @a 2>&1 | Out-String }
+    @($LASTEXITCODE, $o)
+}
+function Scan([string[]]$a, [string]$In = $null) {
+    $r = Scan-As ([bool]$Python) $a $In
+    if ($Python) {  # equivalence: same decision; on 0/1 the same report (exception texts of unreadable files may differ)
+        $q = Scan-As $false $a $In
+        $n = { param($x) ($x -replace '(unreadable (ZIP|PNG), not scanned) \(.*\)', '$1').Trim() }
+        if ($r[0] -ne $q[0] -or ($r[0] -ne 2 -and (& $n $r[1]) -cne (& $n $q[1]))) { throw "python/powershell differ ($($a -join ' ')):`n--- py ($($r[0])):`n$($r[1])--- ps ($($q[0])):`n$($q[1])" }
+        $script:equal++
+    }
+    $r
+}
+function Run([string]$l = $list, [string]$y = $d, [switch]$Quick, [string]$Remote) { Scan (@('-Path', $y, '-List', $l) + @(if ($Quick) { '-Quick' }) + @(if ($Remote) { '-Remote', $Remote })) }
 function Put([string]$name, [string]$content) { [System.IO.File]::WriteAllText((Join-Path $d $name), $content) }
 
 $word = 'zebra' + 'quill'
@@ -148,6 +172,10 @@ try {
     if ($r[0] -ne 0 -or $r[1] -match 'NOTE' -or $r[1] -notmatch 'CLEAN') { throw "gitleaks clean: $($r[1])" }
     $a = Get-Content -Raw $env:FAKE_GL_LOG
     # no origin in this repo: nothing is excluded; fixed config / ignore path from the install folder / gitleaks:allow ignored
+    if ($Python) {  # first line = push_scan.py (Windows quotes whole arguments), second = push_scan.ps1 (checked below)
+        $pyArgs, $a = @(Get-Content $env:FAKE_GL_LOG)
+        foreach ($x in '"--log-opts=--root --text --diff-merges=first-parent --no-ext-diff --no-textconv --no-show-signature HEAD --branches --tags" --config ', '\gitleaks-default.toml', ' --ignore-gitleaks-allow --redact ') { if (-not $pyArgs.Contains($x)) { throw "py gitleaks args ($x): $pyArgs" } }
+    }
     if ($a -notmatch ([regex]::Escape('git --log-opts="--root --text --diff-merges=first-parent --no-ext-diff --no-textconv --no-show-signature HEAD --branches --tags" --config "') + '[^"]+\\gitleaks-default\.toml" --gitleaks-ignore-path "[^"]+" --ignore-gitleaks-allow --redact')) { throw "gitleaks args: $a" }
     if (-not (Test-Path -LiteralPath (Join-Path (Split-Path $Script) 'gitleaks-default.toml'))) { throw 'gitleaks-default.toml missing' }
     # exit 0 is not trusted alone: an ERR line or fewer scanned commits than the range has fail closed
@@ -161,7 +189,7 @@ try {
     $env:FAKE_GL = 'error'; $r = Run $list $d4 -Quick
     if ($r[0] -ne 2 -or $r[1] -notmatch 'gitleaks failed \(code 7\)') { throw "gitleaks error: $($r[1])" }
     $env:FAKE_GL = 'hang'; $sw = [Diagnostics.Stopwatch]::StartNew()
-    $ErrorActionPreference = 'Continue'; $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $Script -Path $d4 -List $list -Quick -GitleaksTimeout 1 2>&1 | Out-String; $rc = $LASTEXITCODE; $ErrorActionPreference = 'Stop'
+    $rc, $o = Scan-As ([bool]$Python) @('-Path', $d4, '-List', $list, '-Quick', '-GitleaksTimeout', '1')
     if ($rc -ne 2 -or $o -notmatch 'gitleaks timed out' -or $sw.Elapsed.TotalSeconds -gt 30) { throw "gitleaks timeout ($([int]$sw.Elapsed.TotalSeconds) s): $o" }
     $env:PATH = $env:PATH.Substring($fake.Length + 1)
     if ($realGitleaks) {
@@ -173,10 +201,10 @@ try {
         $r = Run $list $d4 -Quick; if ($r[0] -ne 1 -or $r[1] -notmatch 'gitleaks: leaks found' -or $r[1] -match 'age\.txt') { throw "real gitleaks leak: $($r[1])" }
         # -PrePush: shas + --remotes=<remote> reach gitleaks too
         $sha = (git -C $d4 rev-parse HEAD).Trim()
-        $ErrorActionPreference = 'Continue'; $o = "refs/heads/main $sha refs/heads/main $('0' * 40)" | & powershell -NoProfile -ExecutionPolicy Bypass -File $Script -Path $d4 -List $list -PrePush origin 2>&1 | Out-String; $rc = $LASTEXITCODE; $ErrorActionPreference = 'Stop'
+        $rc, $o = Scan @('-Path', $d4, '-List', $list, '-PrePush', 'origin') "refs/heads/main $sha refs/heads/main $('0' * 40)"
         if ($rc -ne 1 -or $o -notmatch 'gitleaks: leaks found') { throw "real gitleaks pre-push: $o" }
         # push to a path ending in \ (git push C:\x\ main): must not break the --log-opts quoting and skip gitleaks
-        $ErrorActionPreference = 'Continue'; $o = "refs/heads/main $sha refs/heads/main $('0' * 40)" | & powershell -NoProfile -ExecutionPolicy Bypass -File $Script -Path $d4 -List $list -PrePush 'C:\x\' 2>&1 | Out-String; $rc = $LASTEXITCODE; $ErrorActionPreference = 'Stop'
+        $rc, $o = Scan @('-Path', $d4, '-List', $list, '-PrePush', 'C:\x\') "refs/heads/main $sha refs/heads/main $('0' * 40)"
         if ($rc -ne 1 -or $o -notmatch 'gitleaks: leaks found') { throw "real gitleaks, remote ending in backslash: $o" }
         # repo content cannot silence gitleaks: .gitleaks.toml allow-list, .gitleaksignore in the repo root (= cwd), gitleaks:allow comment
         GitS -C $d4 reset -q --hard HEAD~1
@@ -239,4 +267,4 @@ try {
     $r = Run $list $d5 -Quick; if ($r[0] -ne 1 -or $r[1] -notmatch 'bomb\.xlsx: unreadable ZIP, not scanned \(size limit exceeded') { throw "zip bomb: $($r[1])" }
     Undo5
 } finally { $env:PATH = $oldPath; $env:USERNAME, $env:COMPUTERNAME, $env:USERPROFILE = $oldUser, $oldHost, $oldHome; Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue }
-Write-Output 'OK: push_scan tests passed'
+Write-Output $(if ($Python) { "OK: push_scan.py tests passed, $equal cases equal to push_scan.ps1" } else { 'OK: push_scan tests passed' })

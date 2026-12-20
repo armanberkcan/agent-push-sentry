@@ -1,0 +1,20 @@
+{
+  "_about": "Built-in rules shared by push_scan.ps1 (.NET regex) and push_scan.py (Python re): use only syntax both engines read the same way. Order = report order.",
+  "rules": [
+    { "name": "email", "re": "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}" },
+    { "name": "user home path", "note": "real name after Users/home; placeholders (<name>, %USERNAME%, Public...) excluded",
+      "re": "(\\b[A-Za-z]:[\\\\/]{1,2}|(?<![\\w.:/~-])/([a-z]/)?)(Users|home)[\\\\/]{1,2}(?![<%$\\{*.]|(Public|Default|username|USERNAME|user|you|name|me)([\\\\/\\s\"'`]|$))[^\\\\/\\s\"'<>:*?|`]+" },
+    { "name": "GitHub token", "re": "\\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})" },
+    { "name": "sk- API key", "re": "\\bsk-(proj-|ant-)?[A-Za-z0-9_-]{20,}" },
+    { "name": "Stripe key", "re": "\\b[rs]k_(live|test)_[A-Za-z0-9]{16,}" },
+    { "name": "Slack token", "re": "\\bxox[abposr]-[A-Za-z0-9-]{10,}" },
+    { "name": "AWS key", "re": "\\b(AKIA|ASIA)[0-9A-Z]{16}\\b" },
+    { "name": "Google API key", "re": "\\bAIza[0-9A-Za-z_-]{35}" },
+    { "name": "GitLab/npm/HF token", "re": "\\b(glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,})" },
+    { "name": "private key", "re": "-----BEGIN [A-Z ]*PRIVATE KEY-----" },
+    { "name": "password in URL", "re": "\\b[a-z][a-z0-9+.-]*://[^\\s:/@]+:[^\\s/@]+@" },
+    { "name": "key assignment", "note": "shortcut: long hex/base64 is caught only when assigned to a key-like name (so lockfile hashes are not false positives); a bare secret can slip through",
+      "re": "(?i)\\b(api[_-]?key|secret|token|passw(or)?d)[\"']?\\s*[:=]\\s*[\"']?[A-Za-z0-9+/_.=-]{20,}" }
+  ],
+  "allowedEmail": "(?i)noreply|^git@|@(\\d+x\\.|example\\.(com|org|net)$|.*\\.(png|jpe?g|gif|svg|webp)$)"
+}

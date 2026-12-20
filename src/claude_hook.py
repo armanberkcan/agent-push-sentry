@@ -1,4 +1,5 @@
-"""Claude Code PreToolUse hook (Bash|PowerShell): every `git push` must pass a personal data scan (push_scan.ps1 -Quick).
+"""Claude Code PreToolUse hook (Bash|PowerShell): every `git push` must pass a personal data scan (push_scan.ps1 -Quick;
+Linux/macOS: push_scan.py --quick).
 
 Detection uses shell_lex.lex: quoted text/heredoc is data; &&/;/| chains, git global options (-C, -c), $(...),
 bash/sh -c, cmd /c, powershell -Command and iex are followed. Repo path: git -C > cd/Set-Location/pushd in the chain >
@@ -29,6 +30,8 @@ except BaseException as e:
 
 POWERSHELL = "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 SCANNER = os.path.join(HERE, "push_scan.ps1")
+SCANNER_PY = os.path.join(HERE, "push_scan.py")  # Linux/macOS twin, same rules (patterns.json)
+WINDOWS = os.name == "nt"
 BUDGET = 50  # s; total budget for ALL scans in a chain; the settings.json hook timeout (60) must be larger
 MAX_LEN = 500_000  # characters; longer commands are denied without parsing
 CD = {"cd", "chdir", "pushd", "set-location", "sl", "push-location"}
@@ -186,8 +189,12 @@ def scan(path, remote=None, left=None):
     if left <= 0:
         return False, f"Push scan exceeded the total {BUDGET} s budget ({path}); push denied. Run the scan by hand."
     try:
-        p = subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", SCANNER,
-                            "-Quick", "-Path", path] + (["-Remote", remote] if remote else []), capture_output=True, timeout=left)
+        if WINDOWS:
+            cmd = [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", SCANNER,
+                   "-Quick", "-Path", path] + (["-Remote", remote] if remote else [])
+        else:  # same interpreter as this hook: no PATH lookup; --x=value so a value starting with '-' stays a value
+            cmd = [sys.executable, "-I", SCANNER_PY, "--quick", f"--path={path}"] + ([f"--remote={remote}"] if remote else [])
+        p = subprocess.run(cmd, capture_output=True, timeout=left)
     except subprocess.TimeoutExpired:
         return False, f"Push scan did not finish in {BUDGET} s ({path}); push denied. Run the scan by hand."
     except OSError as e:

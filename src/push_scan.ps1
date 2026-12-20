@@ -22,25 +22,16 @@ $root = & git @gs -C $Path rev-parse --show-toplevel 2>$null
 if ($LASTEXITCODE -ne 0 -or -not $root) { Stop-Scan "not a git repository: $Path" }
 function G { & git @gs -C $root @args }
 
-$patterns = [ordered]@{
-    'email'               = '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
-    # real name after Users/home; placeholders (<name>, %USERNAME%, Public...) excluded
-    'user home path'      = '(\b[A-Za-z]:[\\/]{1,2}|(?<![\w.:/~-])/([a-z]/)?)(Users|home)[\\/]{1,2}(?![<%$\{*.]|(Public|Default|username|USERNAME|user|you|name|me)([\\/\s"''`]|$))[^\\/\s"''<>:*?|`]+'
-    'GitHub token'        = '\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})'
-    'sk- API key'         = '\bsk-(proj-|ant-)?[A-Za-z0-9_-]{20,}'
-    'Stripe key'          = '\b[rs]k_(live|test)_[A-Za-z0-9]{16,}'
-    'Slack token'         = '\bxox[abposr]-[A-Za-z0-9-]{10,}'
-    'AWS key'             = '\b(AKIA|ASIA)[0-9A-Z]{16}\b'
-    'Google API key'      = '\bAIza[0-9A-Za-z_-]{35}'
-    'GitLab/npm/HF token' = '\b(glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,})'
-    'private key'         = '-----BEGIN [A-Z ]*PRIVATE KEY-----'
-    'password in URL'     = '\b[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s/@]+@'
-    # shortcut: long hex/base64 is caught only when assigned to a key-like name (so lockfile hashes are not false positives); a bare secret can slip through
-    'key assignment'      = '(?i)\b(api[_-]?key|secret|token|passw(or)?d)["'']?\s*[:=]\s*["'']?[A-Za-z0-9+/_.=-]{20,}'
-}
-$allowedEmail = '(?i)noreply|^git@|@(\d+x\.|example\.(com|org|net)$|.*\.(png|jpe?g|gif|svg|webp)$)'
+# Built-in rules live in patterns.json, shared with push_scan.py (Linux/macOS) so the two scanners cannot drift apart
+try {
+    $cfg = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'patterns.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    $patterns = [ordered]@{}; foreach ($r in $cfg.rules) { $patterns[[string]$r.name] = [string]$r.re }
+    $allowedEmail = [string]$cfg.allowedEmail
+    if (-not $patterns.Count -or -not $allowedEmail) { throw 'empty' }
+    $rules = foreach ($k in $patterns.Keys) { [pscustomobject]@{ Name = $k; Re = [regex]::new($patterns[$k]); Listed = $false } }
+    [void][regex]::new($allowedEmail)
+} catch { Stop-Scan "patterns.json missing or broken next to the scanner; reinstall" }
 
-$rules = foreach ($k in $patterns.Keys) { [pscustomobject]@{ Name = $k; Re = [regex]::new($patterns[$k]); Listed = $false } }
 # Local user/machine name is read at run time and never written to a file; names shorter than 3 characters cause false positives
 foreach ($v in @(@('local user name', $env:USERNAME), @('machine name', $env:COMPUTERNAME))) {
     if ($v[1] -and $v[1].Length -ge 3) { $rules += [pscustomobject]@{ Name = $v[0]; Re = [regex]::new('(?<![A-Za-z0-9])' + [regex]::Escape($v[1]) + '(?![A-Za-z0-9])', 'IgnoreCase'); Listed = $false } }

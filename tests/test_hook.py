@@ -96,6 +96,23 @@ class Decide(unittest.TestCase):
         self.assertEqual(self.decide("git push public main", s), (0, ""))
         self.assertEqual(self.decide("git push", s)[0], 2)  # no target given: -Remote not passed
 
+    def test_linux_macos_calls_python_scanner(self):
+        s, log = os.path.join(FAKES, "scan.py"), os.path.join(FAKES, "argv.json")
+        with open(s, "w", encoding="utf-8") as f:
+            f.write(f"import json, sys\njson.dump(sys.argv[1:], open({log!r}, 'w'))\nsys.exit(0 if '--remote=public' in sys.argv else 1)\n")
+        old = ph.WINDOWS, ph.SCANNER_PY
+        try:
+            ph.WINDOWS, ph.SCANNER_PY = False, s
+            self.assertEqual(self.decide("git push public main", ERROR_S), (0, ""))  # the .ps1 is not used off Windows
+            with open(log, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), ["--quick", f"--path={C}", "--remote=public"])
+            code, m = self.decide("git push", ERROR_S)
+            self.assertTrue(code == 2 and "personal data" in m, m)  # scanner exit 1 -> denied
+            ph.SCANNER_PY = os.path.join(FAKES, "missing.py")
+            self.assertEqual(self.decide("git push public", CLEAN_S)[0], 2)  # scanner file missing: fail-closed
+        finally:
+            ph.WINDOWS, ph.SCANNER_PY = old
+
     def test_findings_and_errors_fail_closed(self):
         code, m = self.decide("git -C sub push", FOUND_S)
         self.assertTrue(code == 2 and "personal data" in m and "(jan***)" in m and SUB in m, m)

@@ -1,12 +1,17 @@
 #!/bin/sh
-# Global pre-push (core.hooksPath): scan the pushed commits with push_scan.ps1 -PrePush; finding/error -> exit 1 (fail-closed).
+# Global pre-push (core.hooksPath): scan the pushed commits with push_scan.ps1 -PrePush (Linux/macOS: push_scan.py); finding/error -> exit 1 (fail-closed).
 # Then hand over to the previous global hook and the repo's own pre-push hook (_chain.sh) with the same arguments/stdin.
 here=$(cd "$(dirname "$0")" && (pwd -W 2>/dev/null || pwd)) || exit 1
 SCANNER="$here/../push_scan.ps1"
 PS="C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 input=$(cat) || exit 1
 send() { [ -z "$input" ] || printf '%s\n' "$input"; }
-send | "$PS" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$SCANNER" -PrePush "$1" -Path "$(pwd -W 2>/dev/null || pwd)" >&2
+case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*)  # Windows (Git for Windows sh): PowerShell scanner
+        send | "$PS" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$SCANNER" -PrePush "$1" -Path "$(pwd -W 2>/dev/null || pwd)" >&2 ;;
+    *)  # Linux/macOS: Python twin (same rules from patterns.json); python3 missing -> 127 -> denied below
+        send | python3 -I "$here/../push_scan.py" --pre-push="$1" --path="$(pwd)" >&2 ;;
+esac
 code=$?
 if [ $code -ne 0 ]; then
     echo "push denied: personal data/secret scan failed (code $code). Fix it or clean the history." >&2
