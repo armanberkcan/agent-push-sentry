@@ -228,6 +228,11 @@ The tests use made-up data, temporary repos and a throwaway profile (temporary `
 `GIT_CONFIG_GLOBAL`). Your real settings, global git config and Recycle Bin are not touched. gitleaks is simulated
 by a fake script. If the real gitleaks is installed, it is tested as well.
 
+## Contributing and security
+
+- Contribution workflow: [CONTRIBUTING.md](CONTRIBUTING.md) (Türkçe: [CONTRIBUTING.tr.md](CONTRIBUTING.tr.md)).
+- Security reports: [SECURITY.md](SECURITY.md) (private vulnerability reporting).
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
