@@ -11,16 +11,21 @@ same command (-c, --config-env, git config, GIT_CONFIG* variables). A change mad
 The hook never runs git itself; the scanner calls git with hardened -c options.
 shortcut: a .gitconfig alias (git p), Start-Process or wsl push is not detected; add those callers if needed.
 """
-import json
-import os
-import re
-import subprocess
 import sys
-import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)  # -I does not put the script folder on sys.path
-from shell_lex import GIT_VALUED, PS_VALUED, UNIX_SHELLS, WRAPPERS, lex  # noqa: E402
+try:  # a missing/broken module must deny (exit 2), not exit 1 and let the call through
+    import json
+    import os
+    import re
+    import subprocess
+    import time
+
+    HERE = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, HERE)  # -I does not put the script folder on sys.path
+    from shell_lex import GIT_VALUED, PS_VALUED, UNIX_SHELLS, WRAPPERS, lex
+except BaseException as e:
+    print(f"agent-push-sentry hook could not load ({type(e).__name__}); command denied. Reinstall it.", file=sys.stderr)
+    sys.exit(2)
 
 POWERSHELL = "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 SCANNER = os.path.join(HERE, "push_scan.ps1")
@@ -245,4 +250,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except BaseException as e:  # any unexpected error denies; exit 1 would let the call through
+        print(f"agent-push-sentry hook error ({type(e).__name__}); command denied.", file=sys.stderr)
+        sys.exit(2)

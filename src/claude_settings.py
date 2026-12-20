@@ -3,7 +3,8 @@
 Usage: py -3 -I claude_settings.py check  <settings.json>
        py -3 -I claude_settings.py add    <settings.json> <hook command> <backup path>
        py -3 -I claude_settings.py remove <settings.json> <backup path or ->
-add: the file is copied to <backup path> before it is changed; an existing entry of ours is not added twice.
+add: the file is copied to <backup path> before it is changed; an existing entry of ours is not added twice
+(an older one without onFailure gets it: prints updated).
 remove: if the result equals the backup's content, the backup's exact bytes are restored; '-' means the file did not
 exist before install, so an empty result deletes it.
 Exit: 0 done (prints added/unchanged/removed), 2 settings file is not valid JSON or has an unexpected shape (file untouched).
@@ -52,15 +53,21 @@ def save(path, data, raw):
 def add(path, command, backup):
     data, raw = load(path)
     pre = (data or {}).get("hooks", {}).get("PreToolUse", [])
-    if any(ours(h) for g in pre if isinstance(g, dict) for h in g.get("hooks", []) or []):
+    mine = [h for g in pre if isinstance(g, dict) and isinstance(g.get("hooks"), list) for h in g["hooks"] if ours(h)]
+    if mine and all(h.get("onFailure") == "block" for h in mine):
         return "unchanged"
     if raw is not None:
         shutil.copyfile(path, backup)
     data = data if data is not None else {}
-    entry = {"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": command, "timeout": 60}]}
-    data.setdefault("hooks", {}).setdefault("PreToolUse", []).append(entry)
+    for h in mine:  # entry from an older install: add the missing field, keep the rest
+        h["onFailure"] = "block"
+    if not mine:
+        # onFailure block: if the hook cannot start, crashes or times out, the call is denied instead of passing
+        entry = {"matcher": "Bash|PowerShell",
+                 "hooks": [{"type": "command", "command": command, "timeout": 60, "onFailure": "block"}]}
+        data.setdefault("hooks", {}).setdefault("PreToolUse", []).append(entry)
     save(path, data, raw)
-    return "added"
+    return "updated" if mine else "added"
 
 
 def remove(path, backup):

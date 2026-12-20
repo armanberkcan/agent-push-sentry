@@ -1,6 +1,7 @@
 """claude_hook.py tests (stdlib unittest, fake scanners, no real scan). Run: py -3 -I tests/test_hook.py"""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -161,9 +162,37 @@ class Main(unittest.TestCase):
             self.assertTrue(code == 2 and "Could not read" in err, (bad, code))
         self.assertEqual(run_hook(json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status"}}))[0], 0)
 
+    def test_load_error_fail_closed(self):
+        d = tempfile.mkdtemp()  # hook copy without shell_lex.py next to it: import fails -> exit 2, not 1
+        shutil.copy(os.path.join(SRC, "claude_hook.py"), d)
+        p = subprocess.run([sys.executable, "-I", os.path.join(d, "claude_hook.py")], input=b"{}", capture_output=True)
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn(b"could not load", p.stderr)
+
     def test_no_env_escape_hatch(self):
         with open(os.path.join(SRC, "claude_hook.py"), encoding="utf-8") as f:
             self.assertNotIn("environ", f.read())
+
+
+class Settings(unittest.TestCase):
+    def test_add_writes_and_upgrades_on_failure(self):
+        import claude_settings as cs
+        d = tempfile.mkdtemp()
+        path, bak = os.path.join(d, "settings.json"), os.path.join(d, "s.bak")
+        cmd = "py -3 -I C:/Users/username/.agent-push-sentry/claude_hook.py"
+        self.assertEqual(cs.add(path, cmd, bak), "added")
+        self.assertEqual(cs.load(path)[0]["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"], "block")
+        self.assertEqual(cs.add(path, cmd, bak), "unchanged")
+        old = {"x": 1, "hooks": {"PreToolUse": [{"matcher": "Bash|PowerShell",
+                                                 "hooks": [{"type": "command", "command": cmd, "timeout": 60}]}]}}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(old, f)
+        self.assertEqual(cs.add(path, cmd, bak), "updated")  # older install without onFailure gets it, not a 2nd entry
+        new = cs.load(path)[0]
+        self.assertEqual(len(new["hooks"]["PreToolUse"]), 1)
+        self.assertEqual(new["hooks"]["PreToolUse"][0]["hooks"][0], {"type": "command", "command": cmd, "timeout": 60, "onFailure": "block"})
+        self.assertEqual(cs.load(bak)[0], old)
+        self.assertEqual(cs.add(path, cmd, bak), "unchanged")
 
 
 if __name__ == "__main__":
