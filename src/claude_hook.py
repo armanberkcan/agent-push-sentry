@@ -69,6 +69,10 @@ def push_remote(rest):
     repo, k = None, 0
     while k < len(rest):
         a = rest[k]
+        m = re.match(r"(\d+|[&*])?(>>?|<)", a)  # redirection (2>&1, >out, 2> file) is not the push target
+        if m:
+            k += 1 if a[m.end():] else 2
+            continue
         if not a.startswith("-"):
             return a
         if a.startswith("--repo="):

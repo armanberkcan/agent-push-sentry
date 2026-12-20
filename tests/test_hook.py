@@ -75,9 +75,16 @@ class Parse(unittest.TestCase):
     def test_push_target_remote(self):
         cases = {"git push": None, "git push public main": "public", "git push -f -u public": "public",
                  "git push -o ci.skip origin": "origin", "git push --repo=pub": "pub", "git push --repo pub x": "x",
-                 "git -c alias.p=push p mirror": "mirror"}
+                 "git -c alias.p=push p mirror": "mirror",
+                 # redirections are not the target: "2>" as remote excluded nothing and old pushed commits were denied
+                 "git push 2>&1 | tail -3": None, "git push >out.txt": None, "git push 2> e.txt pub": "pub",
+                 "git push origin main 1>&2": "origin"}
         for k, v in cases.items():
             self.assertEqual(ph.pushes(k, False, C), [(C, v)], k)
+            self.assertEqual(ph.pushes(k, True, C), [(C, v)], k)
+        repo = os.path.join(C, "AGENT - GELİŞTİRME", "agent-harness")  # exact command from the denied Bash call
+        self.assertEqual(ph.pushes(f'git -C "{repo}" push 2>&1 | tail -3', False, C), [(repo, None)])
+        self.assertEqual(paths("echo \\>&git push"), [C])  # escaped > : & still separates (push found)
         if os.name == "nt":
             self.assertEqual(ph.resolve("C:/x", "/c/Users/username"), os.path.normpath("c:/Users/username"))
         else:  # /c/x is a real path off Windows

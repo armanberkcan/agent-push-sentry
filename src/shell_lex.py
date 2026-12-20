@@ -107,6 +107,10 @@ def lex(s, ps):
             end_command(s[i:i + 2])
             skeleton.append(" ")
             i += 2
+        elif c == "&" and cur and cur.endswith(">") and skeleton[-1:] == [">"] and skeleton[-2:-1] != ["\\"]:
+            cur += c  # 2>&1, >&2: fd duplication, not a separator/call operator (an escaped \> still splits: safe side)
+            skeleton.append(c)
+            i += 1
         elif c in ";|" or c == "&" and not ps:
             end_command(c)
             skeleton.append(" ")
