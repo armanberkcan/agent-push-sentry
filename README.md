@@ -203,6 +203,8 @@ These are the honest gaps of v1:
   A `.git/.gitleaksignore` cannot be switched off, so if that file exists the push is denied until you remove it.
 - **`cd -`, `popd` and `pushd` without a folder are not tracked.** A `git push` after them in the same command is
   denied; use `git -C <path> push`.
+- **A named remote with a different `pushurl` is not told apart.** On `git push <name>`, commits already fetched from
+  that remote's `url` are skipped, even if its `pushurl` is another repo that does not have them yet.
 - **Linux/macOS: blocklist lines are Python regexes.** There the scanner is `push_scan.py`, which reads each
   blocklist line with Python's `re`. .NET-only syntax (for example `\p{L}`) is not valid there: the scan stops with
   exit 2 and the push is denied until you fix the line. Plain words and simple regexes work the same on all systems.
@@ -211,6 +213,13 @@ These are the honest gaps of v1:
 
 ## Changes
 
+- **v1.0.2:** Linux and macOS support (`install.sh`, `uninstall.sh`, `push_scan.py`). Text inside ZIP-based files
+  (`.docx`, `.xlsx`, `.pptx`, `.zip`) and PNG text chunks in pushed commits is scanned, and so is text after a lone
+  carriage return. The Claude Code hook now denies the call if it cannot load, crashes or times out
+  (`onFailure: block`). Redirections (`git push 2>&1`) are no longer mistaken for the push target. A push to a URL
+  skips commits already on a remote only if it equals that remote's `url`, not its `pushurl`. A
+  `.git/.gitleaksignore` stops the push when gitleaks is installed. `cd -` and `pushd` without a folder before a
+  push in the same command are denied.
 - **v1.0.1:** the agent hook also denies a push when the same command changes `core.hooksPath` through
   `--config-env`, `git config` or `GIT_CONFIG*` variables (before, only `-c` was caught).
 
