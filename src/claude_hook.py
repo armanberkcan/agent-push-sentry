@@ -4,7 +4,7 @@ Linux/macOS: push_scan.py --quick).
 Detection uses shell_lex.lex: quoted text/heredoc is data; &&/;/| chains, git global options (-C, -c), $(...),
 bash/sh -c, cmd /c, powershell -Command and iex are followed. Repo path: git -C > cd/Set-Location/pushd in the chain >
 cwd from the hook input. Scanner exit: 0 allow; 1 deny (masked findings); 2/timeout/unknown path/UNC/--git-dir -> FAIL-CLOSED (exit 2).
-Ambiguous repo context is unknown too: GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR anywhere in the command, popd/Pop-Location.
+Ambiguous repo context is unknown too: GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR anywhere in the command, popd/Pop-Location, cd -, pushd without a folder.
 The push target (`git push <remote>`/--repo) goes to the scanner as -Remote, so only commits already on THAT remote are skipped.
 No escape hatch (no env var or flag to skip, on purpose). The real gate is the global git pre-push hook
 (src/git-hooks/pre-push); this hook is an extra layer against hook bypasses: `--no-verify`, or core.hooksPath changed in the
@@ -35,6 +35,7 @@ WINDOWS = os.name == "nt"
 BUDGET = 50  # s; total budget for ALL scans in a chain; the settings.json hook timeout (60) must be larger
 MAX_LEN = 500_000  # characters; longer commands are denied without parsing
 CD = {"cd", "chdir", "pushd", "set-location", "sl", "push-location"}
+PUSHD = {"pushd", "push-location"}
 POPD = {"popd", "pop-location"}
 PUSH_VALUED = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
 GIT_ENV = re.compile(r"(?i)\bGIT_(DIR|WORK_TREE|COMMON_DIR)\b")  # set inline, export, $env:, set ...: the scanner would see another repo
@@ -133,6 +134,8 @@ def command_push(t, ps, cwd, depth):
         return UNKNOWN, []  # the directory it returns to is not tracked
     if head in CD:
         target = [a for a in arg if not a.startswith("-")]
+        if "-" in arg or head in PUSHD and (not target or target[0].startswith("+") or "-n" in arg):
+            return UNKNOWN, []  # cd -, pushd, pushd +N/-N/-n: depends on the directory history, which is not tracked
         return (resolve(cwd, target[0]) if target else os.path.expanduser("~")), []
     if head in ("iex", "invoke-expression"):
         text = " ".join(arg)
@@ -238,7 +241,7 @@ def check(data):
     deadline = time.monotonic() + BUDGET  # total budget: several pushes must not exceed the hook timeout and fail open
     for path, remote in dict.fromkeys(hits):
         if path is UNKNOWN:
-            return 2, "Could not determine the repo path for git push (variable/--git-dir/popd/encoded command); push denied. Use a plain `git -C <path> push`."
+            return 2, "Could not determine the repo path for git push (variable/--git-dir/cd -/pushd/popd/encoded command); push denied. Use a plain `git -C <path> push`."
         if path == "UNC":
             return 2, "Push to a repo on a UNC network path is not checked; denied."
         allowed, message = scan(path, remote, deadline - time.monotonic())

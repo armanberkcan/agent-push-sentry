@@ -1,7 +1,7 @@
 # Pre-push scan for personal data and secrets: tracked files + unpushed commits (diff, message, author/committer).
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File push_scan.ps1 [-Path <repo>] [-List <blocklist.txt>] [-Quick [-Remote <target>]] [-PrePush <remote>]
 # -Quick (Claude Code PreToolUse hook): tracked files are skipped; branch/tag/HEAD commits not yet on the target remote are scanned.
-#   Target: -Remote (the push command's remote), else git's default push remote. A URL/path equal to a configured remote's url/pushurl counts as that remote; any other URL/path -> nothing excluded.
+#   Target: -Remote (the push command's remote), else git's default push remote. A URL/path equal to a configured remote's url (not pushurl) counts as that remote; any other URL/path -> nothing excluded.
 # -PrePush <remote> (git pre-push hook): range comes from the '<local ref> <local sha> <remote ref> <remote sha>' lines on stdin:
 #   pushed shas, minus the remote shas and everything already on <remote> (one git log); annotated tag messages are scanned too.
 # Blocklist (one word/regex per line, # comment) lives outside the repo; template: blocklist.example.txt
@@ -192,14 +192,14 @@ function Scan-Blobs($list) {
     } finally { $p.StandardInput.Close(); if (-not $p.WaitForExit(5000)) { $p.Kill() } }
 }
 
-# Push target given as a URL/path that is exactly a configured remote's url/pushurl -> that remote's name: its tracking refs came
-# from the same place. Anything else stays as given (matches no tracking ref, so nothing is excluded = full history).
+# Push target given as a URL/path that is exactly a configured remote's url -> that remote's name: its tracking refs came
+# from the same place. Not pushurl: tracking refs are fetched from url, which may be another (private) repo. Anything else stays as given (matches no tracking ref, so nothing is excluded = full history).
 # shortcut: exact string match only (no insteadOf rewrite, no trailing .git or / normalising); add it if such pushes get denied.
 function Remote-Name([string]$t) {
     if (-not $t -or (G config --get "remote.$t.url" 2>$null)) { return $t }
-    foreach ($l in @(G config --get-regexp '^remote\..+\.(push)?url$' 2>$null)) {
+    foreach ($l in @(G config --get-regexp '^remote\..+\.url$' 2>$null)) {
         $k, $v = $l -split ' ', 2  # key has no space, the value may
-        if ($v -ceq $t -and $k -match '^remote\.([^*?\[\\]+)\.(push)?url$') { return $Matches[1] }
+        if ($v -ceq $t -and $k -match '^remote\.([^*?\[\\]+)\.url$') { return $Matches[1] }
     }
     $t
 }
@@ -285,6 +285,8 @@ if ($range) {
         # source = the .git folder: gitleaks also reads <source>/.gitleaksignore, which must not come from the work tree
         $gitDir = G rev-parse --absolute-git-dir
         if ($LASTEXITCODE -ne 0 -or -not $gitDir) { Stop-Scan 'git dir not found; scan incomplete' }
+        # -Force: a hidden file counts too. gitleaks has no switch to skip this file, so its presence stops the scan
+        if (Get-ChildItem -LiteralPath $gitDir -Force -Filter '.gitleaksignore') { Stop-Scan ".gitleaksignore can hide gitleaks findings; move its lines to the install folder's .gitleaksignore and remove it from $gitDir" }
         $si = New-Object System.Diagnostics.ProcessStartInfo $gl.Source
         $si.UseShellExecute = $false
         $si.RedirectStandardError = $true; $si.RedirectStandardOutput = $true

@@ -71,6 +71,12 @@ class Parse(unittest.TestCase):
         # popd / Pop-Location return to an untracked directory: the repo is unknown (fail-closed)
         self.assertEqual(paths("pushd sub && popd && git push"), [ph.UNKNOWN])
         self.assertEqual(paths("Push-Location sub; Pop-Location; git push", True), [ph.UNKNOWN])
+        # cd - and pushd without a folder depend on the directory history; they were taken as the home folder
+        for k in ("cd sub && cd - && git push", "cd -- - && git push", "pushd && git push", "pushd +1 && git push",
+                  "pushd -1 && git push", "pushd -n sub && git push"):
+            self.assertEqual(paths(k), [ph.UNKNOWN], k)
+        self.assertEqual(paths("pushd sub && git push"), [SUB])
+        self.assertEqual(paths("cd && git push"), [os.path.expanduser("~")])
 
     def test_push_target_remote(self):
         cases = {"git push": None, "git push public main": "public", "git push -f -u public": "public",

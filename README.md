@@ -200,10 +200,9 @@ These are the honest gaps of v1:
 - **gitleaks uses its default rules only.** The pushed repo cannot silence it: its `.gitleaks.toml`, a
   `.gitleaksignore` in the repo or current folder and `gitleaks:allow` comments are ignored. To accept a known
   finding, put a `.gitleaksignore` in the install folder (`%USERPROFILE%\.agent-push-sentry`).
-- **Local write access silences gitleaks.** Anyone who can write `.git/.gitleaksignore` in your repo can hide a
-  gitleaks finding there; the built-in rules still run.
-- **`cd -` and `pushd` are not tracked.** The agent hook treats them as the home folder, so a later `git push` may be
-  scanned in the wrong repo (the global pre-push hook still scans the real one).
+  A `.git/.gitleaksignore` cannot be switched off, so if that file exists the push is denied until you remove it.
+- **`cd -`, `popd` and `pushd` without a folder are not tracked.** A `git push` after them in the same command is
+  denied; use `git -C <path> push`.
 - **Linux/macOS: blocklist lines are Python regexes.** There the scanner is `push_scan.py`, which reads each
   blocklist line with Python's `re`. .NET-only syntax (for example `\p{L}`) is not valid there: the scan stops with
   exit 2 and the push is denied until you fix the line. Plain words and simple regexes work the same on all systems.

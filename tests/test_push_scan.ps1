@@ -117,6 +117,11 @@ try {
         $rc, $o = Scan @('-Path', $d, '-List', $list, '-PrePush', $x[0]) "refs/heads/new $sha refs/heads/new $('0' * 40)"
         if ($rc -ne $x[1]) { throw "pre-push target '$($x[0])': expected $($x[1]), got $rc ($o)" }
     }
+    # URL equal to a remote's pushurl only: its tracking refs come from another (private) url, so history is scanned
+    $pub = Join-Path $t 'pub.git'; G config remote.priv.pushurl $pub
+    $r = Run -Quick -Remote $pub; if ($r[0] -ne 1) { throw "quick pushurl target: private-only commit skipped: $($r[1])" }
+    $rc, $o = Scan @('-Path', $d, '-List', $list, '-PrePush', $pub) "refs/heads/new $sha refs/heads/new $('0' * 40)"
+    if ($rc -ne 1) { throw "pre-push pushurl target: private-only commit skipped: $o" }
     G reset -q --hard HEAD~1; G remote remove priv
 
     # 4c) a message line equal to the old fixed end marker must not hide the rest of the message
@@ -198,6 +203,10 @@ try {
     $env:PATH = "$fake;$env:PATH"; $env:FAKE_GL_N = '1'
     $env:FAKE_GL = 'ok'; $r = Run $list $d4 -Quick
     if ($r[0] -ne 0 -or $r[1] -match 'NOTE' -or $r[1] -notmatch 'CLEAN') { throw "gitleaks clean: $($r[1])" }
+    # .git/.gitleaksignore could hide findings: the scan stops (exit 2) while it exists
+    $ig = Join-Path $d4 '.git\.gitleaksignore'; [IO.File]::WriteAllText($ig, "x`n"); (Get-Item -LiteralPath $ig).Attributes = 'Hidden'
+    $r = Run $list $d4 -Quick; if ($r[0] -ne 2 -or $r[1] -notmatch 'gitleaksignore can hide') { throw "gitleaksignore in .git accepted: $($r[1])" }
+    Remove-Item -LiteralPath $ig -Force
     $a = Get-Content -Raw $env:FAKE_GL_LOG
     # no origin in this repo: nothing is excluded; fixed config / ignore path from the install folder / gitleaks:allow ignored
     if ($Python) {  # first line = push_scan.py (Windows quotes whole arguments), second = push_scan.ps1 (checked below)

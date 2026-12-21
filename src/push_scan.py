@@ -290,12 +290,12 @@ class Scanner:
                 p.kill()
 
     def remote_name(self, t):
-        """URL/path equal to a configured remote's url/pushurl -> that remote (same as Remote-Name in push_scan.ps1)."""
+        """URL/path equal to a configured remote's url (not pushurl) -> that remote (same as Remote-Name in push_scan.ps1)."""
         if not t or self.g1("config", "--get", f"remote.{t}.url", quiet=True):
             return t
-        for line in self.g("config", "--get-regexp", r"^remote\..+\.(push)?url$", quiet=True)[1]:
+        for line in self.g("config", "--get-regexp", r"^remote\..+\.url$", quiet=True)[1]:
             k, _, v = line.partition(" ")  # key has no space, the value may
-            m = re.fullmatch(r"remote\.([^*?\[\\]+)\.(push)?url", k)  # glob characters would widen --remotes=
+            m = re.fullmatch(r"remote\.([^*?\[\\]+)\.url", k)  # glob characters would widen --remotes=
             if v == t and m:
                 return m.group(1)
         return t
@@ -411,6 +411,8 @@ class Scanner:
         git_dir = self.g1("rev-parse", "--absolute-git-dir")
         if not git_dir:
             stop("git dir not found; scan incomplete")
+        if os.path.lexists(os.path.join(git_dir, ".gitleaksignore")):  # gitleaks has no switch to skip this file
+            stop(f".gitleaksignore can hide gitleaks findings; move its lines to the install folder's .gitleaksignore and remove it from {git_dir}")
         timeout = self.a.gitleaks_timeout
         args = [gl, "git", "--log-opts=--root --text --diff-merges=first-parent --no-ext-diff --no-textconv --no-show-signature "
                 + " ".join(revs), "--config", os.path.join(HERE, "gitleaks-default.toml"), "--gitleaks-ignore-path", HERE,
